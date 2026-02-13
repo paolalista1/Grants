@@ -6,7 +6,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import {
@@ -94,6 +93,8 @@ export default function Profile() {
   });
   const [newTerm, setNewTerm] = useState("");
   const [newExclude, setNewExclude] = useState("");
+  const [newServiceArea, setNewServiceArea] = useState("");
+  const [showAllStates, setShowAllStates] = useState(false);
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [instagramUrl, setInstagramUrl] = useState("");
   const [rescraping, setRescraping] = useState(false);
@@ -309,6 +310,193 @@ export default function Profile() {
         </Card>
       )}
 
+      {/* 1: Organization Details */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Building2 className="w-4 h-4" />
+            Organization Details
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <FieldLabel label="Organization Name" confidence={confidence.name} missing={!form.name} />
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="Your nonprofit name"
+                data-testid="input-org-name"
+              />
+            </div>
+            <div>
+              <FieldLabel label="EIN" confidence={confidence.ein} missing={!form.ein} />
+              <Input
+                value={form.ein}
+                onChange={(e) => setForm({ ...form, ein: e.target.value })}
+                placeholder="XX-XXXXXXX"
+                data-testid="input-ein"
+              />
+            </div>
+            <div>
+              <FieldLabel label="Year Founded" confidence={confidence.founded} />
+              <Input
+                value={form.founded}
+                onChange={(e) => setForm({ ...form, founded: e.target.value })}
+                placeholder="2010"
+                data-testid="input-founded"
+              />
+            </div>
+            <div>
+              <FieldLabel label="Annual Budget" confidence={confidence.annualBudget} />
+              <Input
+                type="number"
+                value={form.annualBudget || ""}
+                onChange={(e) => setForm({ ...form, annualBudget: parseInt(e.target.value) || 0 })}
+                placeholder="500000"
+                data-testid="input-budget"
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel label="Mission Statement" confidence={confidence.mission} missing={!form.mission} />
+            <Textarea
+              value={form.mission}
+              onChange={(e) => setForm({ ...form, mission: e.target.value })}
+              placeholder="Describe your organization's mission..."
+              className="min-h-[100px]"
+              data-testid="input-mission"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 2: Grant-Matching Terms */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Search className="w-4 h-4" />
+            Grant-Matching Terms
+            <ConfidenceIndicator level={confidence.grantMatchingTerms} />
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-xs text-muted-foreground">
+            Focus areas, keywords, program names, legislation, and other terms used to match your organization with relevant grants. Add or remove as needed.
+          </p>
+          {form.grantMatchingTerms.filter((t) => !FOCUS_AREAS.includes(t as any)).length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground font-medium">Extracted from your documents</p>
+              <div className="flex flex-wrap gap-1.5">
+                {form.grantMatchingTerms
+                  .filter((t) => !FOCUS_AREAS.includes(t as any))
+                  .map((term, i) => (
+                    <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-matching-term-${i}`}>
+                      {term}
+                      <button
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            grantMatchingTerms: form.grantMatchingTerms.filter((t) => t !== term),
+                          })
+                        }
+                        className="ml-1"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </Badge>
+                  ))}
+              </div>
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <Input
+              value={newTerm}
+              onChange={(e) => setNewTerm(e.target.value)}
+              placeholder="Add term (e.g. boating safety, Lucy's Law, STEM education)..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newTerm.trim()) {
+                  setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
+                  setNewTerm("");
+                }
+              }}
+              data-testid="input-matching-term"
+            />
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => {
+                if (newTerm.trim()) {
+                  setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
+                  setNewTerm("");
+                }
+              }}
+              data-testid="button-add-term"
+            >
+              <Plus className="w-4 h-4" />
+            </Button>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground font-medium mb-2">Common categories</p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {FOCUS_AREAS.map((area) => (
+                <label key={area} className="flex items-center gap-2 text-sm cursor-pointer">
+                  <Checkbox
+                    checked={form.grantMatchingTerms.includes(area)}
+                    onCheckedChange={(checked) => {
+                      setForm({
+                        ...form,
+                        grantMatchingTerms: checked
+                          ? [...form.grantMatchingTerms, area]
+                          : form.grantMatchingTerms.filter((t) => t !== area),
+                      });
+                    }}
+                  />
+                  {area}
+                </label>
+              ))}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 3: Preferred Grant Size */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <DollarSign className="w-4 h-4" />
+            Preferred Grant Size
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Minimum</label>
+              <Input
+                type="number"
+                value={form.preferredGrantMin || ""}
+                onChange={(e) =>
+                  setForm({ ...form, preferredGrantMin: parseInt(e.target.value) || 0 })
+                }
+                data-testid="input-grant-min"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Maximum</label>
+              <Input
+                type="number"
+                value={form.preferredGrantMax || ""}
+                onChange={(e) =>
+                  setForm({ ...form, preferredGrantMax: parseInt(e.target.value) || 0 })
+                }
+                data-testid="input-grant-max"
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 4: Online Sources (Website + Instagram URLs + Scrape Button) */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
@@ -369,6 +557,7 @@ export default function Profile() {
         </CardContent>
       </Card>
 
+      {/* 5: Latest from Instagram */}
       {nonprofit?.instagramData && (nonprofit.instagramData as any).handle && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-2">
@@ -486,349 +675,74 @@ export default function Profile() {
         </Card>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      {/* 6: Programs, Team Members, Impact Metrics */}
+      {programs.length > 0 && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <Building2 className="w-4 h-4" />
-              Organization Details
+              <BarChart3 className="w-4 h-4" />
+              Programs Identified
+              <ConfidenceIndicator level={confidence.programs} />
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <FieldLabel label="Organization Name" confidence={confidence.name} missing={!form.name} />
-              <Input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="Your nonprofit name"
-                data-testid="input-org-name"
-              />
-            </div>
-            <div>
-              <FieldLabel label="EIN" confidence={confidence.ein} missing={!form.ein} />
-              <Input
-                value={form.ein}
-                onChange={(e) => setForm({ ...form, ein: e.target.value })}
-                placeholder="XX-XXXXXXX"
-                data-testid="input-ein"
-              />
-            </div>
-            <div>
-              <FieldLabel label="Year Founded" confidence={confidence.founded} />
-              <Input
-                value={form.founded}
-                onChange={(e) => setForm({ ...form, founded: e.target.value })}
-                placeholder="2010"
-                data-testid="input-founded"
-              />
-            </div>
-            <div>
-              <FieldLabel label="Annual Budget" confidence={confidence.annualBudget} />
-              <Input
-                type="number"
-                value={form.annualBudget || ""}
-                onChange={(e) => setForm({ ...form, annualBudget: parseInt(e.target.value) || 0 })}
-                placeholder="500000"
-                data-testid="input-budget"
-              />
-            </div>
-            <div>
-              <FieldLabel label="Mission Statement" confidence={confidence.mission} missing={!form.mission} />
-              <Textarea
-                value={form.mission}
-                onChange={(e) => setForm({ ...form, mission: e.target.value })}
-                placeholder="Describe your organization's mission..."
-                className="min-h-[100px]"
-                data-testid="input-mission"
-              />
+          <CardContent>
+            <div className="space-y-3">
+              {programs.map((p, i) => (
+                <div key={i} className="space-y-0.5">
+                  <p className="text-sm font-medium">{p.name}</p>
+                  <p className="text-xs text-muted-foreground">{p.description}</p>
+                </div>
+              ))}
             </div>
           </CardContent>
         </Card>
-
-        <div className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Search className="w-4 h-4" />
-                Grant-Matching Terms
-                <ConfidenceIndicator level={confidence.grantMatchingTerms} />
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="text-xs text-muted-foreground">
-                Focus areas, keywords, program names, legislation, and other terms used to match your organization with relevant grants. Add or remove as needed.
-              </p>
-              {form.grantMatchingTerms.filter((t) => !FOCUS_AREAS.includes(t as any)).length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-xs text-muted-foreground font-medium">Extracted from your documents</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {form.grantMatchingTerms
-                      .filter((t) => !FOCUS_AREAS.includes(t as any))
-                      .map((term, i) => (
-                        <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-matching-term-${i}`}>
-                          {term}
-                          <button
-                            onClick={() =>
-                              setForm({
-                                ...form,
-                                grantMatchingTerms: form.grantMatchingTerms.filter((t) => t !== term),
-                              })
-                            }
-                            className="ml-1"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </Badge>
-                      ))}
-                  </div>
-                </div>
-              )}
-              <div className="flex items-center gap-2">
-                <Input
-                  value={newTerm}
-                  onChange={(e) => setNewTerm(e.target.value)}
-                  placeholder="Add term (e.g. boating safety, Lucy's Law, STEM education)..."
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && newTerm.trim()) {
-                      setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
-                      setNewTerm("");
-                    }
-                  }}
-                  data-testid="input-matching-term"
-                />
-                <Button
-                  size="icon"
-                  variant="outline"
-                  onClick={() => {
-                    if (newTerm.trim()) {
-                      setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
-                      setNewTerm("");
-                    }
-                  }}
-                  data-testid="button-add-term"
-                >
-                  <Plus className="w-4 h-4" />
-                </Button>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground font-medium mb-2">Common categories</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {FOCUS_AREAS.map((area) => (
-                    <label key={area} className="flex items-center gap-2 text-sm cursor-pointer">
-                      <Checkbox
-                        checked={form.grantMatchingTerms.includes(area)}
-                        onCheckedChange={(checked) => {
-                          setForm({
-                            ...form,
-                            grantMatchingTerms: checked
-                              ? [...form.grantMatchingTerms, area]
-                              : form.grantMatchingTerms.filter((t) => t !== area),
-                          });
-                        }}
-                      />
-                      {area}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base flex items-center gap-2">
-                <DollarSign className="w-4 h-4" />
-                Preferred Grant Size
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Minimum</label>
-                  <Input
-                    type="number"
-                    value={form.preferredGrantMin || ""}
-                    onChange={(e) =>
-                      setForm({ ...form, preferredGrantMin: parseInt(e.target.value) || 0 })
-                    }
-                    data-testid="input-grant-min"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">Maximum</label>
-                  <Input
-                    type="number"
-                    value={form.preferredGrantMax || ""}
-                    onChange={(e) =>
-                      setForm({ ...form, preferredGrantMax: parseInt(e.target.value) || 0 })
-                    }
-                    data-testid="input-grant-max"
-                  />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-
-      {(programs.length > 0 || personnel.length > 0 || outcomes.length > 0) && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          {programs.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4" />
-                  Programs Identified
-                  <ConfidenceIndicator level={confidence.programs} />
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  {programs.map((p, i) => (
-                    <div key={i} className="space-y-0.5">
-                      <p className="text-sm font-medium">{p.name}</p>
-                      <p className="text-xs text-muted-foreground">{p.description}</p>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {personnel.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Users className="w-4 h-4" />
-                  Team Members
-                  <ConfidenceIndicator level={confidence.personnel} />
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-2">
-                  {personnel.map((p, i) => (
-                    <div key={i} className="flex items-center justify-between gap-2">
-                      <span className="text-sm">{p.name}</span>
-                      <span className="text-xs text-muted-foreground">{p.title}</span>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {outcomes.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Target className="w-4 h-4" />
-                  Impact Metrics
-                  <ConfidenceIndicator level={confidence.outcomes} />
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-2">
-                  {outcomes.map((o, i) => (
-                    <div key={i} className="flex items-center justify-between gap-2">
-                      <span className="text-sm">{o.metric}</span>
-                      <Badge variant="secondary">{o.value}</Badge>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-        </div>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <MapPin className="w-4 h-4" />
-            Service Area
-            <ConfidenceIndicator level={confidence.serviceArea} />
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ScrollArea className="h-48">
-            <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
-              {US_STATES.map((state) => (
-                <label key={state} className="flex items-center gap-2 text-sm cursor-pointer">
-                  <Checkbox
-                    checked={form.serviceArea.includes(state)}
-                    onCheckedChange={(checked) => {
-                      setForm({
-                        ...form,
-                        serviceArea: checked
-                          ? [...form.serviceArea, state]
-                          : form.serviceArea.filter((s) => s !== state),
-                      });
-                    }}
-                  />
-                  <span className="truncate">{state}</span>
-                </label>
-              ))}
-            </div>
-          </ScrollArea>
-        </CardContent>
-      </Card>
-
-      <Card>
+      {personnel.length > 0 && (
+        <Card>
           <CardHeader>
-            <CardTitle className="text-base">Exclude Keywords</CardTitle>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Users className="w-4 h-4" />
+              Team Members
+              <ConfidenceIndicator level={confidence.personnel} />
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-xs text-muted-foreground mb-3">
-              Grants containing these keywords will be excluded
-            </p>
-            <div className="flex items-center gap-2 mb-3">
-              <Input
-                value={newExclude}
-                onChange={(e) => setNewExclude(e.target.value)}
-                placeholder="e.g. religious"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newExclude.trim()) {
-                    setForm({ ...form, excludeKeywords: [...form.excludeKeywords, newExclude.trim()] });
-                    setNewExclude("");
-                  }
-                }}
-                data-testid="input-exclude-keyword"
-              />
-              <Button
-                size="icon"
-                variant="outline"
-                onClick={() => {
-                  if (newExclude.trim()) {
-                    setForm({ ...form, excludeKeywords: [...form.excludeKeywords, newExclude.trim()] });
-                    setNewExclude("");
-                  }
-                }}
-                data-testid="button-add-exclude"
-              >
-                <Plus className="w-4 h-4" />
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {form.excludeKeywords.map((kw, i) => (
-                <Badge key={i} variant="destructive" className="gap-1">
-                  {kw}
-                  <button
-                    onClick={() =>
-                      setForm({
-                        ...form,
-                        excludeKeywords: form.excludeKeywords.filter((_, j) => j !== i),
-                      })
-                    }
-                    className="ml-1"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </Badge>
+            <div className="space-y-2">
+              {personnel.map((p, i) => (
+                <div key={i} className="flex items-center justify-between gap-2">
+                  <span className="text-sm">{p.name}</span>
+                  <span className="text-xs text-muted-foreground">{p.title}</span>
+                </div>
               ))}
             </div>
           </CardContent>
         </Card>
+      )}
 
+      {outcomes.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Target className="w-4 h-4" />
+              Impact Metrics
+              <ConfidenceIndicator level={confidence.outcomes} />
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {outcomes.map((o, i) => (
+                <div key={i} className="flex items-center justify-between gap-2">
+                  <span className="text-sm">{o.metric}</span>
+                  <Badge variant="secondary">{o.value}</Badge>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 7: Extracted Narratives */}
       {narrativeBlocks && Object.keys(narrativeBlocks).some((k) => narrativeBlocks[k]) && (
         <Card>
           <CardHeader>
@@ -871,6 +785,169 @@ export default function Profile() {
           </CardContent>
         </Card>
       )}
+
+      {/* 8: Service Area (compact) */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <MapPin className="w-4 h-4" />
+            Service Area
+            <ConfidenceIndicator level={confidence.serviceArea} />
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {form.serviceArea.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {form.serviceArea.map((state, i) => (
+                <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-service-area-${i}`}>
+                  {state}
+                  <button
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        serviceArea: form.serviceArea.filter((s) => s !== state),
+                      })
+                    }
+                    className="ml-1"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+          {form.serviceArea.length === 0 && (
+            <p className="text-sm text-muted-foreground">No service areas selected yet.</p>
+          )}
+          <div className="flex items-center gap-2">
+            <Input
+              value={newServiceArea}
+              onChange={(e) => setNewServiceArea(e.target.value)}
+              placeholder="Type a state name..."
+              list="us-states-list"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newServiceArea.trim()) {
+                  const match = US_STATES.find((s) => s.toLowerCase() === newServiceArea.trim().toLowerCase());
+                  if (match && !form.serviceArea.includes(match)) {
+                    setForm({ ...form, serviceArea: [...form.serviceArea, match] });
+                  }
+                  setNewServiceArea("");
+                }
+              }}
+              data-testid="input-service-area"
+            />
+            <datalist id="us-states-list">
+              {US_STATES.filter((s) => !form.serviceArea.includes(s)).map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => {
+                const match = US_STATES.find((s) => s.toLowerCase() === newServiceArea.trim().toLowerCase());
+                if (match && !form.serviceArea.includes(match)) {
+                  setForm({ ...form, serviceArea: [...form.serviceArea, match] });
+                }
+                setNewServiceArea("");
+              }}
+              data-testid="button-add-service-area"
+            >
+              <Plus className="w-4 h-4" />
+            </Button>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowAllStates(!showAllStates)}
+            data-testid="button-toggle-all-states"
+          >
+            {showAllStates ? "Hide full list" : "Browse all states"}
+          </Button>
+          {showAllStates && (
+            <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 pt-2 border-t">
+              {US_STATES.map((state) => (
+                <label key={state} className="flex items-center gap-2 text-sm cursor-pointer">
+                  <Checkbox
+                    checked={form.serviceArea.includes(state)}
+                    onCheckedChange={(checked) => {
+                      setForm({
+                        ...form,
+                        serviceArea: checked
+                          ? [...form.serviceArea, state]
+                          : form.serviceArea.filter((s) => s !== state),
+                      });
+                    }}
+                  />
+                  <span className="truncate">{state}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 9: Exclude Keywords */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <X className="w-4 h-4" />
+            Exclude Keywords
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            Grants containing these keywords will be excluded from matching.
+          </p>
+          <div className="flex items-center gap-2">
+            <Input
+              value={newExclude}
+              onChange={(e) => setNewExclude(e.target.value)}
+              placeholder="e.g. religious"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newExclude.trim()) {
+                  setForm({ ...form, excludeKeywords: [...form.excludeKeywords, newExclude.trim()] });
+                  setNewExclude("");
+                }
+              }}
+              data-testid="input-exclude-keyword"
+            />
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => {
+                if (newExclude.trim()) {
+                  setForm({ ...form, excludeKeywords: [...form.excludeKeywords, newExclude.trim()] });
+                  setNewExclude("");
+                }
+              }}
+              data-testid="button-add-exclude"
+            >
+              <Plus className="w-4 h-4" />
+            </Button>
+          </div>
+          {form.excludeKeywords.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {form.excludeKeywords.map((kw, i) => (
+                <Badge key={i} variant="destructive" className="gap-1" data-testid={`badge-exclude-${i}`}>
+                  {kw}
+                  <button
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        excludeKeywords: form.excludeKeywords.filter((_, j) => j !== i),
+                      })
+                    }
+                    className="ml-1"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="flex justify-end">
         <Button
