@@ -71,55 +71,96 @@ async function extractTextFromFile(filePath: string, filename: string): Promise<
   }
 }
 
-async function scrapeWebsite(url: string): Promise<string> {
+async function scrapeWebsitePage(pageUrl: string): Promise<string> {
   try {
-    let normalizedUrl = url.trim();
-    if (!normalizedUrl.startsWith("http")) normalizedUrl = "https://" + normalizedUrl;
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-
-    const res = await fetch(normalizedUrl, {
-      signal: controller.signal,
+    const res = await fetch(pageUrl, {
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; GrantFlow/1.0; nonprofit profile builder)",
         "Accept": "text/html,application/xhtml+xml",
       },
+      signal: AbortSignal.timeout(12000),
     });
-    clearTimeout(timeout);
-
     if (!res.ok) return "";
     const html = await res.text();
     const $ = cheerio.load(html);
+    $("script, style, nav, footer, iframe, noscript, header").remove();
+    return $("body").text().replace(/\s+/g, " ").trim();
+  } catch {
+    return "";
+  }
+}
 
-    $("script, style, nav, footer, iframe, noscript").remove();
+async function scrapeWebsite(url: string): Promise<string> {
+  try {
+    let normalizedUrl = url.trim();
+    if (!normalizedUrl.startsWith("http")) normalizedUrl = "https://" + normalizedUrl;
+    if (normalizedUrl.endsWith("/")) normalizedUrl = normalizedUrl.slice(0, -1);
+
+    const mainHtml = await (async () => {
+      const res = await fetch(normalizedUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; GrantFlow/1.0; nonprofit profile builder)",
+          "Accept": "text/html,application/xhtml+xml",
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return "";
+      return res.text();
+    })();
+
+    if (!mainHtml) return "";
+    const $ = cheerio.load(mainHtml);
 
     const metaDescription = $('meta[name="description"]').attr("content") || "";
     const ogDescription = $('meta[property="og:description"]').attr("content") || "";
     const title = $("title").text().trim();
 
-    const bodyText = $("body").text().replace(/\s+/g, " ").trim().slice(0, 15000);
+    $("script, style, nav, footer, iframe, noscript, header").remove();
+    const bodyText = $("body").text().replace(/\s+/g, " ").trim().slice(0, 25000);
 
-    const pagesToTry = ["/about", "/about-us", "/our-mission", "/programs", "/team", "/our-team", "/what-we-do", "/impact"];
-    let subpageTexts = "";
+    const siteLinks: string[] = [];
+    $("a[href]").each((_, el) => {
+      const href = $(el).attr("href") || "";
+      if (href.startsWith("/") && !href.startsWith("//") && href.length > 1) {
+        siteLinks.push(href.split("?")[0].split("#")[0]);
+      }
+    });
+    const uniqueLinks = Array.from(new Set(siteLinks));
 
-    for (const pagePath of pagesToTry.slice(0, 4)) {
-      try {
+    const priorityPaths = [
+      "/about", "/about-us", "/about-lucy", "/our-mission", "/mission",
+      "/our-story", "/who-we-are", "/what-we-do", "/programs",
+      "/boater-safety", "/advocacy-legislation", "/advocacy",
+      "/blu-crew", "/scholarship", "/impact", "/team", "/our-team",
+      "/services", "/initiatives", "/legacy-donor-program",
+    ];
+
+    const pagesToScrape: string[] = [];
+    for (const p of priorityPaths) {
+      const found = uniqueLinks.find(l => l === p || l.startsWith(p + "/"));
+      if (found && !pagesToScrape.includes(found)) pagesToScrape.push(found);
+    }
+    for (const l of uniqueLinks) {
+      if (!pagesToScrape.includes(l) && pagesToScrape.length < 10) {
+        const skip = ["/cart", "/shop", "/login", "/signup", "/search", "/privacy", "/terms", "/contact"];
+        if (!skip.some(s => l.startsWith(s))) pagesToScrape.push(l);
+      }
+    }
+
+    const subpageResults = await Promise.allSettled(
+      pagesToScrape.slice(0, 10).map(async (pagePath) => {
         const subUrl = new URL(pagePath, normalizedUrl).href;
-        const subRes = await fetch(subUrl, {
-          headers: { "User-Agent": "Mozilla/5.0 (compatible; GrantFlow/1.0)" },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (subRes.ok) {
-          const subHtml = await subRes.text();
-          const $sub = cheerio.load(subHtml);
-          $sub("script, style, nav, footer, iframe, noscript").remove();
-          const text = $sub("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
-          if (text.length > 200) {
-            subpageTexts += `\n\n--- PAGE: ${pagePath} ---\n${text}`;
-          }
+        const text = await scrapeWebsitePage(subUrl);
+        if (text.length > 200) {
+          return `\n\n--- PAGE: ${pagePath} ---\n${text.slice(0, 15000)}`;
         }
-      } catch {}
+        return "";
+      })
+    );
+
+    let subpageTexts = "";
+    for (const r of subpageResults) {
+      if (r.status === "fulfilled" && r.value) subpageTexts += r.value;
     }
 
     return [
@@ -404,7 +445,7 @@ export async function registerRoutes(
 
       const sourceSections: string[] = [];
       if (documentText) sourceSections.push(`=== UPLOADED DOCUMENTS ===\n${documentText}`);
-      if (websiteText) sourceSections.push(`=== ORGANIZATION WEBSITE ===\n${(websiteText as string).slice(0, 30000)}`);
+      if (websiteText) sourceSections.push(`=== ORGANIZATION WEBSITE (THIS IS THE MOST AUTHORITATIVE SOURCE FOR THE MISSION STATEMENT) ===\n${(websiteText as string).slice(0, 80000)}`);
       if (instagramText) sourceSections.push(`=== INSTAGRAM PROFILE ===\n${instagramText}`);
 
       const message = await anthropic.messages.create({
@@ -412,21 +453,40 @@ export async function registerRoutes(
         max_tokens: 8192,
         messages: [{
           role: "user",
-          content: `You are an expert at EXTRACTING nonprofit organization information from documents. Your job is to EXTRACT — never paraphrase, rewrite, or summarize. Use the EXACT language found in the source documents.
+          content: `You are an expert at EXTRACTING nonprofit organization information from source documents, websites, and social media. Your ONLY job is to EXTRACT — never paraphrase, rewrite, summarize, or synthesize. Use the EXACT language found in the sources.
+
+⚠️ ABSOLUTE PROHIBITION — READ THIS CAREFULLY:
+Making up, inventing, assuming, or fabricating ANY information about this nonprofit is NOT just wrong — it is DANGEROUS. Incorrect information in a nonprofit profile can lead to failed grant applications, legal liability, and reputational harm. You must treat this with the gravity it deserves.
 
 CRITICAL RULES:
-1. VERBATIM EXTRACTION: For mission statements, program descriptions, and organizational narratives, copy the EXACT text from the documents. Do NOT rewrite, "polish", summarize, or combine language. If the mission statement appears word-for-word in a document, use those exact words.
-2. COMPLETENESS: Extract EVERY focus area, program, initiative, and keyword mentioned in the documents. Do not filter or limit to a preset list. If the documents mention boater safety, watercraft education, community engagement, legislative advocacy, or any other topic — include it exactly as stated.
-3. DOCUMENT PRIORITY: Prefer official documents (990 forms, board briefs, annual reports) over website content, and website content over social media.
-4. NEVER GUESS OR ASSUME: Only include information that is explicitly stated in the provided sources. If a field cannot be determined from the documents, set it to null rather than guessing.
-5. GRANT-MATCHING KEYWORDS: Extract specific terms, phrases, proper nouns, legislation names, initiative names, and industry-specific language that would be useful for matching grants. Pull these directly from the documents — do not invent keywords.
+1. VERBATIM EXTRACTION — ZERO TOLERANCE FOR PARAPHRASING:
+   - The mission statement MUST be copied WORD FOR WORD from the source material. Look for it on the website homepage (often labeled "Our Mission") or in official documents (990 forms, annual reports). Copy it EXACTLY — every word, every comma, every period. Do NOT reword it even slightly.
+   - Program descriptions, vision statements, and organizational narratives must also be copied verbatim from the sources.
+   - If you find yourself writing something that is not a direct quote from the sources, STOP. You are doing it wrong.
+
+2. COMPLETENESS: Extract EVERY focus area, program, initiative, and keyword mentioned across ALL sources. Do not filter or limit to a preset list. If the sources mention boater safety, watercraft education, community engagement, legislative advocacy, scholarships, or any other topic — include it exactly as stated.
+
+3. SOURCE PRIORITY — THIS IS CRITICAL:
+   - For the MISSION STATEMENT: The organization's WEBSITE ALWAYS WINS. If the website has an "Our Mission" section, that text IS the mission — copy it EXACTLY, word for word. Do NOT use the 990 form mission instead. The 990 form often has a shortened or different version — IGNORE IT for the mission field when the website provides one. The website mission is the organization's official, current, public-facing mission statement.
+   - For financial data (budget, EIN): Official documents (990 forms) are most authoritative.
+   - For programs and initiatives: Use ALL sources — website, documents, and social media each may describe different programs.
+   - For personnel: Official documents and website team pages.
+
+4. NEVER GUESS OR ASSUME — THIS IS NON-NEGOTIABLE:
+   - If information is NOT explicitly stated in the provided sources, set the field to null.
+   - Do NOT infer, deduce, or "fill in the blanks" based on what seems logical.
+   - Do NOT generate a mission statement from context clues — either find the exact words or set it to null.
+   - Do NOT invent program names, personnel, outcomes, or any other data.
+   - An empty field is ALWAYS better than a fabricated one.
+
+5. GRANT-MATCHING KEYWORDS: Extract specific terms, phrases, proper nouns, legislation names, initiative names, and industry-specific language directly from the sources. Do not invent keywords.
 
 Return a JSON object:
 
 {
   "name": "exact legal name from documents",
   "ein": "EIN exactly as found, or null",
-  "mission": "the mission statement EXACTLY as written in the documents — word for word, no changes",
+  "mission": "MANDATORY: If the WEBSITE has an 'Our Mission' section, copy that text EXACTLY word for word — do NOT use the 990 form version. The website version is always the correct one. Copy every word, comma, and period exactly as it appears.",
   "founded": "year founded if stated",
   "annualBudget": number from financial documents or null,
   "serviceArea": ["exact geographic areas mentioned in documents"],

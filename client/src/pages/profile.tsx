@@ -95,6 +95,9 @@ export default function Profile() {
   const [newInclude, setNewInclude] = useState("");
   const [newExclude, setNewExclude] = useState("");
   const [newFocusArea, setNewFocusArea] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [instagramUrl, setInstagramUrl] = useState("");
+  const [rescraping, setRescraping] = useState(false);
 
   useEffect(() => {
     if (nonprofit) {
@@ -111,15 +114,18 @@ export default function Profile() {
         includeKeywords: nonprofit.includeKeywords || [],
         excludeKeywords: nonprofit.excludeKeywords || [],
       });
+      setWebsiteUrl(nonprofit.websiteUrl || "");
+      setInstagramUrl(nonprofit.instagramUrl || "");
     }
   }, [nonprofit]);
 
   const saveMutation = useMutation({
     mutationFn: async (data: typeof form) => {
+      const payload = { ...data, websiteUrl: websiteUrl.trim() || undefined, instagramUrl: instagramUrl.trim() || undefined };
       if (nonprofit) {
-        await apiRequest("PATCH", `/api/nonprofit/${nonprofit.id}`, data);
+        await apiRequest("PATCH", `/api/nonprofit/${nonprofit.id}`, payload);
       } else {
-        await apiRequest("POST", "/api/nonprofit", data);
+        await apiRequest("POST", "/api/nonprofit", payload);
       }
     },
     onSuccess: () => {
@@ -130,6 +136,65 @@ export default function Profile() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
   });
+
+  const rescrapeAndExtract = async () => {
+    if (!websiteUrl.trim() && !instagramUrl.trim()) {
+      toast({ title: "No sources", description: "Enter a website URL or Instagram link to scrape.", variant: "destructive" });
+      return;
+    }
+    setRescraping(true);
+    try {
+      let websiteText = "";
+      let igText = "";
+
+      if (websiteUrl.trim()) {
+        const res = await fetch("/api/scrape/website", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: websiteUrl.trim() }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          websiteText = data.text || "";
+        }
+      }
+
+      if (instagramUrl.trim()) {
+        const res = await fetch("/api/scrape/instagram", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: instagramUrl.trim() }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          igText = data.text || "";
+        }
+      }
+
+      const res = await fetch("/api/documents/extract-profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          websiteText,
+          instagramText: igText,
+          websiteUrl: websiteUrl.trim() || undefined,
+          instagramUrl: instagramUrl.trim() || undefined,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "Re-extraction failed");
+      }
+
+      queryClient.invalidateQueries({ queryKey: ["/api/nonprofit"] });
+      toast({ title: "Profile updated", description: "AI re-extracted your profile from all available sources (documents + website + Instagram)." });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setRescraping(false);
+    }
+  };
 
   const hasConfidence = Object.keys(confidence).length > 0;
   const missingFields = hasConfidence
@@ -218,6 +283,66 @@ export default function Profile() {
           </CardContent>
         </Card>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Globe className="w-4 h-4" />
+            Online Sources
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
+                <Globe className="w-3.5 h-3.5" />
+                Website URL
+              </label>
+              <Input
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                placeholder="www.yournonprofit.org"
+                disabled={rescraping}
+                data-testid="input-website-url"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
+                <Instagram className="w-3.5 h-3.5" />
+                Instagram
+              </label>
+              <Input
+                value={instagramUrl}
+                onChange={(e) => setInstagramUrl(e.target.value)}
+                placeholder="@yournonprofit or full URL"
+                disabled={rescraping}
+                data-testid="input-instagram-url"
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Your website is the primary source for your mission statement and program descriptions. Instagram provides additional context. AI will scrape these sources and extract ONLY factual, verbatim information.
+          </p>
+          <Button
+            variant="outline"
+            onClick={rescrapeAndExtract}
+            disabled={rescraping || (!websiteUrl.trim() && !instagramUrl.trim())}
+            data-testid="button-rescrape"
+          >
+            {rescraping ? (
+              <>
+                <Sparkles className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                Scraping & re-extracting profile...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+                Scrape Sources & Re-extract Profile
+              </>
+            )}
+          </Button>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

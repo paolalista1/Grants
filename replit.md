@@ -55,19 +55,23 @@ shared/
 ## Key Features
 1. **Document Upload & AI Profile Building** - Upload nonprofit docs, AI extracts profile using VERBATIM language from documents (never paraphrases)
 2. **Verbatim Extraction** - Mission statement, programs, narratives all copied word-for-word from source documents. Focus areas extracted from actual document content, not limited to preset categories.
-3. **Grant-Matching Keywords** - AI extracts 50+ keywords from documents including legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms
-4. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page
-5. **Grant Dashboard** - Stats, top matches, upcoming deadlines
-6. **Calendar View** - FullCalendar with color-coded grant deadlines
-7. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
-8. **Batch Application Generation** - Select multiple grants, generate applications via Claude
-9. **Application Review** - Edit generated responses, change status, download
+3. **Website & Instagram Scraping** - Profile page has website URL and Instagram fields. Website is scraped thoroughly (homepage + up to 10 subpages including /about, /mission, /boater-safety, /advocacy-legislation, /blu-crew, /scholarship, etc.). Website mission statement ALWAYS takes priority over 990 form.
+4. **Grant-Matching Keywords** - AI extracts 50+ keywords from documents including legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms
+5. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page
+6. **Grant Dashboard** - Stats, top matches, upcoming deadlines
+7. **Calendar View** - FullCalendar with color-coded grant deadlines
+8. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
+9. **Batch Application Generation** - Select multiple grants, generate applications via Claude
+10. **Application Review** - Edit generated responses, change status, download
 
 ## AI Extraction Philosophy
 - EXTRACT, never paraphrase or synthesize
-- Mission statement must be word-for-word from documents
+- Making up information is DANGEROUS and absolutely prohibited
+- Mission statement must be word-for-word from the WEBSITE first (look for "Our Mission" section), then 990 form as fallback
+- Website mission ALWAYS wins over 990 form mission — the 990 often has a shortened/different version
 - Focus areas come directly from document language (not a preset list)
 - If information isn't in the documents, leave it null rather than guessing
+- Only grant APPLICATION answers get flexible wording — core profile information is strictly verbatim
 - pdf-parse v2.4.5 uses class-based API: `new PDFParse(data)`, `load()`, `getText()`
 
 ## Running
