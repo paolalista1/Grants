@@ -22,6 +22,16 @@ export const nonprofits = pgTable("nonprofits", {
   profileComplete: boolean("profile_complete").default(false),
   websiteUrl: text("website_url"),
   instagramUrl: text("instagram_url"),
+  websiteData: jsonb("website_data").$type<{
+    title: string;
+    metaDescription: string;
+    pages: Array<{
+      path: string;
+      snippet: string;
+    }>;
+    scrapedAt: string;
+  }>(),
+  websiteScrapedAt: timestamp("website_scraped_at"),
   instagramData: jsonb("instagram_data").$type<{
     handle: string;
     bio: string | null;
