@@ -720,7 +720,7 @@ CRITICAL RULES:
    - Do NOT invent program names, personnel, outcomes, or any other data.
    - An empty field is ALWAYS better than a fabricated one.
 
-5. GRANT-MATCHING KEYWORDS: Extract specific terms, phrases, proper nouns, legislation names, initiative names, and industry-specific language directly from the sources. Do not invent keywords.
+5. GRANT-MATCHING TERMS: Extract ALL grant-relevant terms — focus areas, cause areas, specific keywords, phrases, proper nouns, legislation names, initiative names, program names, partner names, and industry-specific language directly from the sources. Combine everything into a single grantMatchingTerms array. Do not invent terms.
 
 Return a JSON object:
 
@@ -731,11 +731,10 @@ Return a JSON object:
   "founded": "year founded if stated",
   "annualBudget": number from financial documents or null,
   "serviceArea": ["exact geographic areas mentioned in documents"],
-  "focusAreas": ["every focus area, cause, and issue area mentioned in the documents — use the exact terminology from the documents, do NOT limit to a preset list"],
+  "grantMatchingTerms": ["every grant-relevant focus area, cause, issue area, keyword, phrase, legislation name, initiative name, program name, partner name, and industry term found in the documents — these are ALL used for grant matching — use the exact terminology from the documents, do NOT limit to a preset list"],
   "programs": [{"name": "exact program name from documents", "description": "exact description from documents, verbatim"}],
   "outcomes": [{"metric": "exact metric name", "value": "exact value as stated"}],
   "personnel": [{"name": "full name", "title": "exact title from documents"}],
-  "includeKeywords": ["every grant-relevant keyword, phrase, legislation name, initiative name, partner name, and industry term found in the documents — these are used for grant matching"],
   "narrativeBlocks": {
     "organizational_history": "verbatim text from documents about the organization's history and background",
     "programs_overview": "verbatim text from documents describing programs and services",
@@ -750,22 +749,20 @@ Return a JSON object:
     "founded": "high/medium/low",
     "annualBudget": "high/medium/low",
     "serviceArea": "high/medium/low",
-    "focusAreas": "high/medium/low",
+    "grantMatchingTerms": "high/medium/low",
     "programs": "high/medium/low",
     "outcomes": "high/medium/low",
     "personnel": "high/medium/low"
   }
 }
 
-EXAMPLES of what to extract for focusAreas — use EXACT document language:
+EXAMPLES of what to extract for grantMatchingTerms — use EXACT document language and include EVERYTHING relevant to grant matching:
+Focus areas / cause areas:
 - If documents say "boating safety education" → include "Boating Safety Education"
 - If documents say "advocacy and outreach" → include "Advocacy & Outreach"
 - If documents say "community engagement" → include "Community Engagement"
-- If documents say "environmental stewardship" → include "Environmental Stewardship"
 - If documents say "youth leadership development" → include "Youth Leadership Development"
-- If documents mention legislation like "Lucy's Law" → include in both focusAreas and includeKeywords
-
-EXAMPLES of what to extract for includeKeywords:
+Specific keywords, proper nouns, and terms:
 - Legislation names (e.g., "Lucy's Law")
 - Initiative/campaign names (e.g., "FLY HIGH, BIRD", "Have Fun. Be Safe.")
 - Program names (e.g., "Jr. CREW Camp", "bLU CREW", "Boater Safety Summit")
@@ -853,7 +850,7 @@ ${sourceSections.join("\n\n")}`
 
       const nonprofit = await storage.getNonprofit();
       const profileInfo = nonprofit
-        ? `Organization: ${nonprofit.name}\nEIN: ${nonprofit.ein || "N/A"}\nMission: ${nonprofit.mission || "N/A"}\nFounded: ${nonprofit.founded || "N/A"}\nAnnual Budget: $${nonprofit.annualBudget || "N/A"}\nFocus Areas: ${nonprofit.focusAreas?.join(", ") || "N/A"}\nService Area: ${nonprofit.serviceArea?.join(", ") || "N/A"}`
+        ? `Organization: ${nonprofit.name}\nEIN: ${nonprofit.ein || "N/A"}\nMission: ${nonprofit.mission || "N/A"}\nFounded: ${nonprofit.founded || "N/A"}\nAnnual Budget: $${nonprofit.annualBudget || "N/A"}\nGrant-Matching Terms: ${nonprofit.grantMatchingTerms?.join(", ") || "N/A"}\nService Area: ${nonprofit.serviceArea?.join(", ") || "N/A"}`
         : "No nonprofit profile available. Generate generic responses.";
 
       const message = await anthropic.messages.create({

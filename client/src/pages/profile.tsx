@@ -25,6 +25,7 @@ import {
   Instagram,
   Users,
   BarChart3,
+  Search,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
@@ -86,15 +87,13 @@ export default function Profile() {
     founded: "",
     annualBudget: 0,
     serviceArea: [] as string[],
-    focusAreas: [] as string[],
+    grantMatchingTerms: [] as string[],
     preferredGrantMin: 5000,
     preferredGrantMax: 100000,
-    includeKeywords: [] as string[],
     excludeKeywords: [] as string[],
   });
-  const [newInclude, setNewInclude] = useState("");
+  const [newTerm, setNewTerm] = useState("");
   const [newExclude, setNewExclude] = useState("");
-  const [newFocusArea, setNewFocusArea] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [instagramUrl, setInstagramUrl] = useState("");
   const [rescraping, setRescraping] = useState(false);
@@ -108,10 +107,9 @@ export default function Profile() {
         founded: nonprofit.founded || "",
         annualBudget: nonprofit.annualBudget || 0,
         serviceArea: nonprofit.serviceArea || [],
-        focusAreas: nonprofit.focusAreas || [],
+        grantMatchingTerms: nonprofit.grantMatchingTerms || [],
         preferredGrantMin: nonprofit.preferredGrantMin || 5000,
         preferredGrantMax: nonprofit.preferredGrantMax || 100000,
-        includeKeywords: nonprofit.includeKeywords || [],
         excludeKeywords: nonprofit.excludeKeywords || [],
       });
       setWebsiteUrl(nonprofit.websiteUrl || "");
@@ -551,26 +549,29 @@ export default function Profile() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <Target className="w-4 h-4" />
-                Focus Areas
-                <ConfidenceIndicator level={confidence.focusAreas} />
+                <Search className="w-4 h-4" />
+                Grant-Matching Terms
+                <ConfidenceIndicator level={confidence.grantMatchingTerms} />
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {form.focusAreas.filter((a) => !FOCUS_AREAS.includes(a as any)).length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Focus areas, keywords, program names, legislation, and other terms used to match your organization with relevant grants. Add or remove as needed.
+              </p>
+              {form.grantMatchingTerms.filter((t) => !FOCUS_AREAS.includes(t as any)).length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs text-muted-foreground font-medium">Extracted from your documents</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {form.focusAreas
-                      .filter((a) => !FOCUS_AREAS.includes(a as any))
-                      .map((area, i) => (
-                        <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-focus-area-${i}`}>
-                          {area}
+                    {form.grantMatchingTerms
+                      .filter((t) => !FOCUS_AREAS.includes(t as any))
+                      .map((term, i) => (
+                        <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-matching-term-${i}`}>
+                          {term}
                           <button
                             onClick={() =>
                               setForm({
                                 ...form,
-                                focusAreas: form.focusAreas.filter((a) => a !== area),
+                                grantMatchingTerms: form.grantMatchingTerms.filter((t) => t !== term),
                               })
                             }
                             className="ml-1"
@@ -584,27 +585,27 @@ export default function Profile() {
               )}
               <div className="flex items-center gap-2">
                 <Input
-                  value={newFocusArea}
-                  onChange={(e) => setNewFocusArea(e.target.value)}
-                  placeholder="Add custom focus area..."
+                  value={newTerm}
+                  onChange={(e) => setNewTerm(e.target.value)}
+                  placeholder="Add term (e.g. boating safety, Lucy's Law, STEM education)..."
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && newFocusArea.trim()) {
-                      setForm({ ...form, focusAreas: [...form.focusAreas, newFocusArea.trim()] });
-                      setNewFocusArea("");
+                    if (e.key === "Enter" && newTerm.trim()) {
+                      setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
+                      setNewTerm("");
                     }
                   }}
-                  data-testid="input-custom-focus-area"
+                  data-testid="input-matching-term"
                 />
                 <Button
                   size="icon"
                   variant="outline"
                   onClick={() => {
-                    if (newFocusArea.trim()) {
-                      setForm({ ...form, focusAreas: [...form.focusAreas, newFocusArea.trim()] });
-                      setNewFocusArea("");
+                    if (newTerm.trim()) {
+                      setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, newTerm.trim()] });
+                      setNewTerm("");
                     }
                   }}
-                  data-testid="button-add-focus-area"
+                  data-testid="button-add-term"
                 >
                   <Plus className="w-4 h-4" />
                 </Button>
@@ -615,13 +616,13 @@ export default function Profile() {
                   {FOCUS_AREAS.map((area) => (
                     <label key={area} className="flex items-center gap-2 text-sm cursor-pointer">
                       <Checkbox
-                        checked={form.focusAreas.includes(area)}
+                        checked={form.grantMatchingTerms.includes(area)}
                         onCheckedChange={(checked) => {
                           setForm({
                             ...form,
-                            focusAreas: checked
-                              ? [...form.focusAreas, area]
-                              : form.focusAreas.filter((a) => a !== area),
+                            grantMatchingTerms: checked
+                              ? [...form.grantMatchingTerms, area]
+                              : form.grantMatchingTerms.filter((t) => t !== area),
                           });
                         }}
                       />
@@ -772,64 +773,7 @@ export default function Profile() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Include Keywords</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-xs text-muted-foreground mb-3">
-              Terms extracted from your documents for grant matching. Add or remove as needed.
-            </p>
-            <div className="flex items-center gap-2 mb-3">
-              <Input
-                value={newInclude}
-                onChange={(e) => setNewInclude(e.target.value)}
-                placeholder="e.g. STEM education"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newInclude.trim()) {
-                    setForm({ ...form, includeKeywords: [...form.includeKeywords, newInclude.trim()] });
-                    setNewInclude("");
-                  }
-                }}
-                data-testid="input-include-keyword"
-              />
-              <Button
-                size="icon"
-                variant="outline"
-                onClick={() => {
-                  if (newInclude.trim()) {
-                    setForm({ ...form, includeKeywords: [...form.includeKeywords, newInclude.trim()] });
-                    setNewInclude("");
-                  }
-                }}
-                data-testid="button-add-include"
-              >
-                <Plus className="w-4 h-4" />
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {form.includeKeywords.map((kw, i) => (
-                <Badge key={i} variant="secondary" className="gap-1">
-                  {kw}
-                  <button
-                    onClick={() =>
-                      setForm({
-                        ...form,
-                        includeKeywords: form.includeKeywords.filter((_, j) => j !== i),
-                      })
-                    }
-                    className="ml-1"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </Badge>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
+      <Card>
           <CardHeader>
             <CardTitle className="text-base">Exclude Keywords</CardTitle>
           </CardHeader>
@@ -884,7 +828,6 @@ export default function Profile() {
             </div>
           </CardContent>
         </Card>
-      </div>
 
       {narrativeBlocks && Object.keys(narrativeBlocks).some((k) => narrativeBlocks[k]) && (
         <Card>

@@ -60,7 +60,7 @@ shared/
    - "Latest from Instagram" card on profile page shows bio, follower/post count badges, and all recent posts with full captions
    - Separate "Refresh" button updates only Instagram data without re-running AI extraction
    - Instagram data stored in `instagramData` JSONB column + `instagramScrapedAt` timestamp
-4. **Grant-Matching Keywords** - AI extracts 50+ keywords from documents including legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms
+4. **Grant-Matching Terms** - Single combined field (was separate "Focus Areas" + "Include Keywords") — AI extracts 100+ terms from documents including focus areas, cause areas, legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms. All used for grant matching.
 5. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page
 6. **Grant Dashboard** - Stats, top matches, upcoming deadlines
 7. **Calendar View** - FullCalendar with color-coded grant deadlines
