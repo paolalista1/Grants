@@ -7,6 +7,7 @@ import path from "path";
 import fs from "fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import * as cheerio from "cheerio";
 
 const upload = multer({
   dest: "uploads/",
@@ -47,6 +48,120 @@ async function extractTextFromFile(filePath: string, filename: string): Promise<
   }
 }
 
+async function scrapeWebsite(url: string): Promise<string> {
+  try {
+    let normalizedUrl = url.trim();
+    if (!normalizedUrl.startsWith("http")) normalizedUrl = "https://" + normalizedUrl;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+
+    const res = await fetch(normalizedUrl, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; GrantFlow/1.0; nonprofit profile builder)",
+        "Accept": "text/html,application/xhtml+xml",
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) return "";
+    const html = await res.text();
+    const $ = cheerio.load(html);
+
+    $("script, style, nav, footer, iframe, noscript").remove();
+
+    const metaDescription = $('meta[name="description"]').attr("content") || "";
+    const ogDescription = $('meta[property="og:description"]').attr("content") || "";
+    const title = $("title").text().trim();
+
+    const bodyText = $("body").text().replace(/\s+/g, " ").trim().slice(0, 15000);
+
+    const pagesToTry = ["/about", "/about-us", "/our-mission", "/programs", "/team", "/our-team", "/what-we-do", "/impact"];
+    let subpageTexts = "";
+
+    for (const pagePath of pagesToTry.slice(0, 4)) {
+      try {
+        const subUrl = new URL(pagePath, normalizedUrl).href;
+        const subRes = await fetch(subUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; GrantFlow/1.0)" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (subRes.ok) {
+          const subHtml = await subRes.text();
+          const $sub = cheerio.load(subHtml);
+          $sub("script, style, nav, footer, iframe, noscript").remove();
+          const text = $sub("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
+          if (text.length > 200) {
+            subpageTexts += `\n\n--- PAGE: ${pagePath} ---\n${text}`;
+          }
+        }
+      } catch {}
+    }
+
+    return [
+      `WEBSITE TITLE: ${title}`,
+      `META DESCRIPTION: ${metaDescription}`,
+      `OG DESCRIPTION: ${ogDescription}`,
+      `MAIN PAGE CONTENT:\n${bodyText}`,
+      subpageTexts ? `SUBPAGE CONTENT:${subpageTexts}` : "",
+    ].filter(Boolean).join("\n\n");
+  } catch (e: any) {
+    console.error("Website scrape error:", e.message);
+    return "";
+  }
+}
+
+async function scrapeInstagram(urlOrHandle: string): Promise<string> {
+  try {
+    let handle = urlOrHandle.trim();
+    if (handle.includes("instagram.com")) {
+      const match = handle.match(/instagram\.com\/([^\/\?]+)/);
+      if (match) handle = match[1];
+    }
+    handle = handle.replace(/^@/, "");
+
+    const profileUrl = `https://www.instagram.com/${handle}/`;
+    const res = await fetch(profileUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!res.ok) return `Instagram handle: @${handle} (could not fetch profile page)`;
+    const html = await res.text();
+    const $ = cheerio.load(html);
+
+    const ogDescription = $('meta[property="og:description"]').attr("content") || "";
+    const ogTitle = $('meta[property="og:title"]').attr("content") || "";
+    const metaDescription = $('meta[name="description"]').attr("content") || "";
+
+    const jsonLdScripts = $('script[type="application/ld+json"]').map((_, el) => $(el).html()).get();
+    let jsonLdInfo = "";
+    for (const script of jsonLdScripts) {
+      try {
+        const data = JSON.parse(script || "");
+        if (data.description) jsonLdInfo += data.description + " ";
+        if (data.name) jsonLdInfo += `Name: ${data.name} `;
+      } catch {}
+    }
+
+    return [
+      `INSTAGRAM PROFILE: @${handle}`,
+      ogTitle ? `PROFILE TITLE: ${ogTitle}` : "",
+      ogDescription ? `PROFILE BIO: ${ogDescription}` : "",
+      metaDescription ? `META: ${metaDescription}` : "",
+      jsonLdInfo ? `ADDITIONAL INFO: ${jsonLdInfo}` : "",
+    ].filter(Boolean).join("\n");
+  } catch (e: any) {
+    console.error("Instagram scrape error:", e.message);
+    return `Instagram handle provided but could not be scraped: ${urlOrHandle}`;
+  }
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -83,6 +198,15 @@ export async function registerRoutes(
       }
       const nonprofit = await storage.updateNonprofit(parseInt(req.params.id), parsed.data);
       res.json(nonprofit);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/nonprofit/:id", async (req, res) => {
+    try {
+      await storage.deleteNonprofit(parseInt(req.params.id));
+      res.status(204).send();
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -180,27 +304,67 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/documents/extract-profile", async (_req, res) => {
+  app.post("/api/scrape/website", async (req, res) => {
+    try {
+      const schema = z.object({ url: z.string().min(1) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "URL is required" });
+
+      const text = await scrapeWebsite(parsed.data.url);
+      res.json({ text, url: parsed.data.url });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/scrape/instagram", async (req, res) => {
+    try {
+      const schema = z.object({ url: z.string().min(1) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Instagram URL or handle is required" });
+
+      const text = await scrapeInstagram(parsed.data.url);
+      res.json({ text, handle: parsed.data.url });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/documents/extract-profile", async (req, res) => {
     try {
       const docs = await storage.getDocuments();
-      if (docs.length === 0) return res.status(400).json({ message: "No documents uploaded" });
+      const { websiteText, instagramText, websiteUrl, instagramUrl } = req.body || {};
 
-      const combinedText = docs
+      const documentText = docs
         .map((d) => d.extractedText || "")
         .filter(Boolean)
         .join("\n\n---DOCUMENT SEPARATOR---\n\n")
         .slice(0, 50000);
+
+      if (!documentText && !websiteText && !instagramText) {
+        return res.status(400).json({ message: "No data sources provided. Upload documents, enter a website URL, or provide an Instagram link." });
+      }
+
+      const sourceSections: string[] = [];
+      if (documentText) sourceSections.push(`=== UPLOADED DOCUMENTS ===\n${documentText}`);
+      if (websiteText) sourceSections.push(`=== ORGANIZATION WEBSITE ===\n${(websiteText as string).slice(0, 30000)}`);
+      if (instagramText) sourceSections.push(`=== INSTAGRAM PROFILE ===\n${instagramText}`);
 
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
         max_tokens: 4096,
         messages: [{
           role: "user",
-          content: `Extract every piece of useful nonprofit information from these documents. Return a JSON object with these fields:
+          content: `You are an expert at extracting nonprofit organization information from multiple data sources. Analyze ALL provided sources (documents, website content, Instagram profile) and synthesize a comprehensive nonprofit profile.
+
+Cross-reference information across sources for accuracy. If sources conflict, prefer official documents (990 forms, annual reports) over website content, and website content over social media.
+
+Return a JSON object with these fields AND a confidence level for each field ("high", "medium", "low"):
+
 {
   "name": "organization name",
   "ein": "EIN number if found",
-  "mission": "mission statement",
+  "mission": "mission statement - combine and write the best version from all sources",
   "founded": "year founded",
   "annualBudget": number or null,
   "serviceArea": ["states/regions served"],
@@ -208,13 +372,37 @@ export async function registerRoutes(
   "programs": [{"name": "program name", "description": "description"}],
   "outcomes": [{"metric": "metric name", "value": "value"}],
   "personnel": [{"name": "person name", "title": "their title"}],
-  "narrativeBlocks": {"organizational_history": "...", "programs_overview": "...", "impact_statement": "..."}
+  "narrativeBlocks": {
+    "organizational_history": "comprehensive history from all sources...",
+    "programs_overview": "detailed programs overview...",
+    "impact_statement": "impact and outcomes summary..."
+  },
+  "fieldConfidence": {
+    "name": "high",
+    "ein": "high",
+    "mission": "high",
+    "founded": "medium",
+    "annualBudget": "low",
+    "serviceArea": "medium",
+    "focusAreas": "high",
+    "programs": "high",
+    "outcomes": "medium",
+    "personnel": "high"
+  }
 }
 
-Only include fields you can find evidence for. Return ONLY valid JSON, no markdown.
+IMPORTANT RULES:
+- Extract EVERY piece of information you can find. Be thorough and aggressive.
+- For focusAreas, choose from these when applicable: Education, Health, Youth Development, STEM, Workforce Development, Mental Health, Environment, Arts & Culture, Community Development, Food Security, Housing, Senior Services, Technology, Social Justice
+- For mission, write a polished version synthesized from all available info
+- For programs, include ALL programs you can identify from any source
+- For personnel/team, include everyone mentioned by name with their role
+- For outcomes/impact, include any numbers, percentages, or metrics mentioned
+- fieldConfidence should reflect how certain you are about each extracted field
+- Return ONLY valid JSON, no markdown code fences
 
-DOCUMENTS:
-${combinedText}`
+SOURCES:
+${sourceSections.join("\n\n")}`
         }],
       });
 
@@ -226,6 +414,9 @@ ${combinedText}`
       } catch {
         return res.status(500).json({ message: "Failed to parse AI response" });
       }
+
+      if (websiteUrl) profileData.websiteUrl = websiteUrl;
+      if (instagramUrl) profileData.instagramUrl = instagramUrl;
 
       const existing = await storage.getNonprofit();
       let nonprofit;

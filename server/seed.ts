@@ -1,6 +1,5 @@
 import { db } from "./db";
-import { grants, nonprofits } from "@shared/schema";
-import { sql } from "drizzle-orm";
+import { grants } from "@shared/schema";
 
 export async function seedDatabase() {
   const existingGrants = await db.select().from(grants);
@@ -200,43 +199,5 @@ export async function seedDatabase() {
 
   await db.insert(grants).values(sampleGrants);
 
-  const existingNonprofit = await db.select().from(nonprofits);
-  if (existingNonprofit.length === 0) {
-    await db.insert(nonprofits).values({
-      name: "Community Impact Alliance",
-      ein: "84-1234567",
-      mission: "Empowering underserved communities through education, health, and workforce development programs that create lasting positive change.",
-      founded: "2015",
-      annualBudget: 850000,
-      serviceArea: ["California", "Oregon", "Washington"],
-      focusAreas: ["Education", "Health", "Youth Development", "STEM", "Workforce Development"],
-      programs: [
-        { name: "STEM Explorers", description: "After-school STEM program for K-8 students in Title I schools" },
-        { name: "HealthBridge", description: "Community health education and screenings for uninsured families" },
-        { name: "CareerLaunch", description: "Job training and placement program for young adults 18-24" },
-      ],
-      outcomes: [
-        { metric: "Students Served Annually", value: "2,500+" },
-        { metric: "Health Screenings Provided", value: "1,200+" },
-        { metric: "Job Placement Rate", value: "78%" },
-      ],
-      personnel: [
-        { name: "Maria Rodriguez", title: "Executive Director" },
-        { name: "James Chen", title: "Program Director" },
-        { name: "Aisha Williams", title: "Development Manager" },
-      ],
-      preferredGrantMin: 10000,
-      preferredGrantMax: 250000,
-      includeKeywords: ["STEM", "education", "youth", "workforce"],
-      excludeKeywords: [],
-      narrativeBlocks: {
-        organizational_history: "Founded in 2015, Community Impact Alliance has grown from a grassroots volunteer effort to a multifaceted nonprofit serving over 5,000 community members annually across the Pacific Northwest.",
-        programs_overview: "Our three flagship programs - STEM Explorers, HealthBridge, and CareerLaunch - work in concert to address the interconnected challenges of education, health, and economic opportunity in underserved communities.",
-        impact_statement: "In our most recent fiscal year, we achieved a 78% job placement rate in our CareerLaunch program, provided 1,200+ health screenings, and engaged 2,500+ students in hands-on STEM learning experiences.",
-      },
-      profileComplete: true,
-    });
-  }
-
-  console.log(`Seeded ${sampleGrants.length} grants and nonprofit profile`);
+  console.log(`Seeded ${sampleGrants.length} sample grants`);
 }

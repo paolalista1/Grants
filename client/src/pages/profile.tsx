@@ -6,7 +6,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
@@ -14,15 +13,22 @@ import {
   Building2,
   Save,
   CheckCircle2,
-  Users,
   Target,
   MapPin,
   DollarSign,
   Plus,
   X,
+  AlertTriangle,
+  Sparkles,
+  Upload,
+  Globe,
+  Instagram,
+  Users,
+  BarChart3,
 } from "lucide-react";
 import { useState, useEffect } from "react";
-import { FOCUS_AREAS, formatCurrency } from "@/lib/constants";
+import { useLocation } from "wouter";
+import { FOCUS_AREAS } from "@/lib/constants";
 import type { Nonprofit } from "@shared/schema";
 
 const US_STATES = [
@@ -38,11 +44,40 @@ const US_STATES = [
   "West Virginia", "Wisconsin", "Wyoming", "National",
 ];
 
+function ConfidenceIndicator({ level }: { level?: string }) {
+  if (!level) return null;
+  if (level === "high") {
+    return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
+  }
+  if (level === "medium") {
+    return <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+  }
+  return <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />;
+}
+
+function FieldLabel({ label, confidence, missing }: { label: string; confidence?: string; missing?: boolean }) {
+  return (
+    <div className="flex items-center gap-1.5 mb-1.5">
+      <label className="text-sm font-medium">{label}</label>
+      {missing && (
+        <Badge variant="destructive" className="text-[10px] py-0 px-1.5">
+          Needs Input
+        </Badge>
+      )}
+      {!missing && confidence && <ConfidenceIndicator level={confidence} />}
+    </div>
+  );
+}
+
 export default function Profile() {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const { data: nonprofit, isLoading } = useQuery<Nonprofit>({
     queryKey: ["/api/nonprofit"],
+    retry: false,
   });
+
+  const confidence = (nonprofit?.fieldConfidence || {}) as Record<string, string>;
 
   const [form, setForm] = useState({
     name: "",
@@ -95,6 +130,16 @@ export default function Profile() {
     },
   });
 
+  const hasConfidence = Object.keys(confidence).length > 0;
+  const missingFields = hasConfidence
+    ? Object.entries({
+        name: form.name,
+        ein: form.ein,
+        mission: form.mission,
+        founded: form.founded,
+      }).filter(([_, v]) => !v).map(([k]) => k)
+    : [];
+
   if (isLoading) {
     return (
       <div className="p-6 space-y-6 max-w-4xl mx-auto">
@@ -104,26 +149,73 @@ export default function Profile() {
     );
   }
 
+  const programs = (nonprofit?.programs || []) as Array<{ name: string; description: string }>;
+  const personnel = (nonprofit?.personnel || []) as Array<{ name: string; title: string }>;
+  const outcomes = (nonprofit?.outcomes || []) as Array<{ metric: string; value: string }>;
+
   return (
     <div className="p-6 space-y-6 max-w-4xl mx-auto">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold" data-testid="text-profile-title">
-            Nonprofit Profile
+            {hasConfidence ? "Review Your Profile" : "Nonprofit Profile"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            {nonprofit?.profileComplete
-              ? "Your profile is set up and ready for matching"
-              : "Complete your profile to start discovering matching grants"}
+            {hasConfidence
+              ? "AI extracted this information from your uploads and links. Review, tweak anything that's off, and confirm."
+              : nonprofit?.profileComplete
+                ? "Your profile is set up and ready for matching"
+                : "Complete your profile to start discovering matching grants"}
           </p>
         </div>
-        {nonprofit?.profileComplete && (
-          <Badge variant="secondary">
-            <CheckCircle2 className="w-3 h-3 mr-1" />
-            Profile Complete
-          </Badge>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {nonprofit?.profileComplete && (
+            <Badge variant="secondary">
+              <CheckCircle2 className="w-3 h-3 mr-1" />
+              Profile Complete
+            </Badge>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLocation("/onboarding")}
+            data-testid="button-re-upload"
+          >
+            <Upload className="w-3 h-3 mr-1.5" />
+            Re-upload Sources
+          </Button>
+        </div>
       </div>
+
+      {hasConfidence && (
+        <Card className="border-primary/20 bg-primary/5">
+          <CardContent className="flex items-start gap-3 p-4">
+            <Sparkles className="w-5 h-5 text-primary shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium">AI-Built Profile</p>
+              <p className="text-xs text-muted-foreground">
+                Fields marked with <CheckCircle2 className="w-3 h-3 text-emerald-500 inline mx-0.5" /> are high confidence.
+                Fields with <AlertTriangle className="w-3 h-3 text-amber-500 inline mx-0.5" /> may need review.
+                {missingFields.length > 0 && (
+                  <> Fields marked <Badge variant="destructive" className="text-[10px] py-0 px-1.5 mx-0.5">Needs Input</Badge> couldn't be found — please fill them in.</>
+                )}
+              </p>
+              <div className="flex items-center gap-3 mt-2 flex-wrap">
+                {nonprofit?.websiteUrl && (
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Globe className="w-3 h-3" /> {nonprofit.websiteUrl}
+                  </span>
+                )}
+                {nonprofit?.instagramUrl && (
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Instagram className="w-3 h-3" /> {nonprofit.instagramUrl}
+                  </span>
+                )}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -135,7 +227,7 @@ export default function Profile() {
           </CardHeader>
           <CardContent className="space-y-4">
             <div>
-              <label className="text-sm font-medium mb-1.5 block">Organization Name</label>
+              <FieldLabel label="Organization Name" confidence={confidence.name} missing={!form.name} />
               <Input
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -144,7 +236,7 @@ export default function Profile() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium mb-1.5 block">EIN</label>
+              <FieldLabel label="EIN" confidence={confidence.ein} missing={!form.ein} />
               <Input
                 value={form.ein}
                 onChange={(e) => setForm({ ...form, ein: e.target.value })}
@@ -153,7 +245,7 @@ export default function Profile() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium mb-1.5 block">Year Founded</label>
+              <FieldLabel label="Year Founded" confidence={confidence.founded} />
               <Input
                 value={form.founded}
                 onChange={(e) => setForm({ ...form, founded: e.target.value })}
@@ -162,7 +254,7 @@ export default function Profile() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium mb-1.5 block">Annual Budget</label>
+              <FieldLabel label="Annual Budget" confidence={confidence.annualBudget} />
               <Input
                 type="number"
                 value={form.annualBudget || ""}
@@ -172,7 +264,7 @@ export default function Profile() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium mb-1.5 block">Mission Statement</label>
+              <FieldLabel label="Mission Statement" confidence={confidence.mission} missing={!form.mission} />
               <Textarea
                 value={form.mission}
                 onChange={(e) => setForm({ ...form, mission: e.target.value })}
@@ -190,6 +282,7 @@ export default function Profile() {
               <CardTitle className="text-base flex items-center gap-2">
                 <Target className="w-4 h-4" />
                 Focus Areas
+                <ConfidenceIndicator level={confidence.focusAreas} />
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -251,11 +344,82 @@ export default function Profile() {
         </div>
       </div>
 
+      {(programs.length > 0 || personnel.length > 0 || outcomes.length > 0) && (
+        <div className="grid gap-6 lg:grid-cols-3">
+          {programs.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4" />
+                  Programs Identified
+                  <ConfidenceIndicator level={confidence.programs} />
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  {programs.map((p, i) => (
+                    <div key={i} className="space-y-0.5">
+                      <p className="text-sm font-medium">{p.name}</p>
+                      <p className="text-xs text-muted-foreground">{p.description}</p>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {personnel.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Users className="w-4 h-4" />
+                  Team Members
+                  <ConfidenceIndicator level={confidence.personnel} />
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-2">
+                  {personnel.map((p, i) => (
+                    <div key={i} className="flex items-center justify-between gap-2">
+                      <span className="text-sm">{p.name}</span>
+                      <span className="text-xs text-muted-foreground">{p.title}</span>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {outcomes.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Target className="w-4 h-4" />
+                  Impact Metrics
+                  <ConfidenceIndicator level={confidence.outcomes} />
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-2">
+                  {outcomes.map((o, i) => (
+                    <div key={i} className="flex items-center justify-between gap-2">
+                      <span className="text-sm">{o.metric}</span>
+                      <Badge variant="secondary">{o.value}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <MapPin className="w-4 h-4" />
             Service Area
+            <ConfidenceIndicator level={confidence.serviceArea} />
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -403,7 +567,7 @@ export default function Profile() {
           data-testid="button-save-profile"
         >
           <Save className="w-4 h-4 mr-2" />
-          {saveMutation.isPending ? "Saving..." : "Save Profile"}
+          {saveMutation.isPending ? "Saving..." : hasConfidence ? "Confirm & Save Profile" : "Save Profile"}
         </Button>
       </div>
     </div>

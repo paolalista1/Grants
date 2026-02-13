@@ -21,6 +21,9 @@ export const nonprofits = pgTable("nonprofits", {
   excludeKeywords: text("exclude_keywords").array(),
   narrativeBlocks: jsonb("narrative_blocks").$type<Record<string, string>>(),
   profileComplete: boolean("profile_complete").default(false),
+  websiteUrl: text("website_url"),
+  instagramUrl: text("instagram_url"),
+  fieldConfidence: jsonb("field_confidence").$type<Record<string, string>>(),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 

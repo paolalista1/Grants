@@ -12,6 +12,7 @@ export interface IStorage {
   getNonprofit(): Promise<Nonprofit | undefined>;
   createNonprofit(data: InsertNonprofit): Promise<Nonprofit>;
   updateNonprofit(id: number, data: Partial<InsertNonprofit>): Promise<Nonprofit>;
+  deleteNonprofit(id: number): Promise<void>;
 
   getGrants(): Promise<Grant[]>;
   getGrant(id: number): Promise<Grant | undefined>;
@@ -53,6 +54,10 @@ export class DatabaseStorage implements IStorage {
   async updateNonprofit(id: number, data: Partial<InsertNonprofit>): Promise<Nonprofit> {
     const [result] = await db.update(nonprofits).set({ ...data, profileComplete: true }).where(eq(nonprofits.id, id)).returning();
     return result;
+  }
+
+  async deleteNonprofit(id: number): Promise<void> {
+    await db.delete(nonprofits).where(eq(nonprofits.id, id));
   }
 
   async getGrants(): Promise<Grant[]> {
