@@ -385,11 +385,18 @@ export async function registerRoutes(
       const docs = await storage.getDocuments();
       const { websiteText, instagramText, websiteUrl, instagramUrl } = req.body || {};
 
-      const documentText = docs
-        .map((d) => d.extractedText || "")
-        .filter(Boolean)
-        .join("\n\n---DOCUMENT SEPARATOR---\n\n")
-        .slice(0, 50000);
+      const seenTexts = new Set<string>();
+      const labeledDocs: string[] = [];
+      for (const d of docs) {
+        const text = (d.extractedText || "").trim();
+        if (!text) continue;
+        const textHash = text.slice(0, 200);
+        if (seenTexts.has(textHash)) continue;
+        seenTexts.add(textHash);
+        const truncated = text.slice(0, 40000);
+        labeledDocs.push(`=== DOCUMENT: ${d.filename} ===\n${truncated}`);
+      }
+      const documentText = labeledDocs.join("\n\n---DOCUMENT SEPARATOR---\n\n");
 
       if (!documentText && !websiteText && !instagramText) {
         return res.status(400).json({ message: "No data sources provided. Upload documents, enter a website URL, or provide an Instagram link." });
@@ -402,54 +409,72 @@ export async function registerRoutes(
 
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
-        max_tokens: 4096,
+        max_tokens: 8192,
         messages: [{
           role: "user",
-          content: `You are an expert at extracting nonprofit organization information from multiple data sources. Analyze ALL provided sources (documents, website content, Instagram profile) and synthesize a comprehensive nonprofit profile.
+          content: `You are an expert at EXTRACTING nonprofit organization information from documents. Your job is to EXTRACT — never paraphrase, rewrite, or summarize. Use the EXACT language found in the source documents.
 
-Cross-reference information across sources for accuracy. If sources conflict, prefer official documents (990 forms, annual reports) over website content, and website content over social media.
+CRITICAL RULES:
+1. VERBATIM EXTRACTION: For mission statements, program descriptions, and organizational narratives, copy the EXACT text from the documents. Do NOT rewrite, "polish", summarize, or combine language. If the mission statement appears word-for-word in a document, use those exact words.
+2. COMPLETENESS: Extract EVERY focus area, program, initiative, and keyword mentioned in the documents. Do not filter or limit to a preset list. If the documents mention boater safety, watercraft education, community engagement, legislative advocacy, or any other topic — include it exactly as stated.
+3. DOCUMENT PRIORITY: Prefer official documents (990 forms, board briefs, annual reports) over website content, and website content over social media.
+4. NEVER GUESS OR ASSUME: Only include information that is explicitly stated in the provided sources. If a field cannot be determined from the documents, set it to null rather than guessing.
+5. GRANT-MATCHING KEYWORDS: Extract specific terms, phrases, proper nouns, legislation names, initiative names, and industry-specific language that would be useful for matching grants. Pull these directly from the documents — do not invent keywords.
 
-Return a JSON object with these fields AND a confidence level for each field ("high", "medium", "low"):
+Return a JSON object:
 
 {
-  "name": "organization name",
-  "ein": "EIN number if found",
-  "mission": "mission statement - combine and write the best version from all sources",
-  "founded": "year founded",
-  "annualBudget": number or null,
-  "serviceArea": ["states/regions served"],
-  "focusAreas": ["area1", "area2"],
-  "programs": [{"name": "program name", "description": "description"}],
-  "outcomes": [{"metric": "metric name", "value": "value"}],
-  "personnel": [{"name": "person name", "title": "their title"}],
+  "name": "exact legal name from documents",
+  "ein": "EIN exactly as found, or null",
+  "mission": "the mission statement EXACTLY as written in the documents — word for word, no changes",
+  "founded": "year founded if stated",
+  "annualBudget": number from financial documents or null,
+  "serviceArea": ["exact geographic areas mentioned in documents"],
+  "focusAreas": ["every focus area, cause, and issue area mentioned in the documents — use the exact terminology from the documents, do NOT limit to a preset list"],
+  "programs": [{"name": "exact program name from documents", "description": "exact description from documents, verbatim"}],
+  "outcomes": [{"metric": "exact metric name", "value": "exact value as stated"}],
+  "personnel": [{"name": "full name", "title": "exact title from documents"}],
+  "includeKeywords": ["every grant-relevant keyword, phrase, legislation name, initiative name, partner name, and industry term found in the documents — these are used for grant matching"],
   "narrativeBlocks": {
-    "organizational_history": "comprehensive history from all sources...",
-    "programs_overview": "detailed programs overview...",
-    "impact_statement": "impact and outcomes summary..."
+    "organizational_history": "verbatim text from documents about the organization's history and background",
+    "programs_overview": "verbatim text from documents describing programs and services",
+    "impact_statement": "verbatim text from documents about impact, outcomes, and community benefit",
+    "advocacy_and_policy": "verbatim text about any legislative, policy, or advocacy work mentioned",
+    "partnerships": "verbatim text about partnerships, collaborations, and key relationships"
   },
   "fieldConfidence": {
-    "name": "high",
-    "ein": "high",
-    "mission": "high",
-    "founded": "medium",
-    "annualBudget": "low",
-    "serviceArea": "medium",
-    "focusAreas": "high",
-    "programs": "high",
-    "outcomes": "medium",
-    "personnel": "high"
+    "name": "high/medium/low based on whether found in official documents",
+    "ein": "high/medium/low",
+    "mission": "high/medium/low",
+    "founded": "high/medium/low",
+    "annualBudget": "high/medium/low",
+    "serviceArea": "high/medium/low",
+    "focusAreas": "high/medium/low",
+    "programs": "high/medium/low",
+    "outcomes": "high/medium/low",
+    "personnel": "high/medium/low"
   }
 }
 
-IMPORTANT RULES:
-- Extract EVERY piece of information you can find. Be thorough and aggressive.
-- For focusAreas, choose from these when applicable: Education, Health, Youth Development, STEM, Workforce Development, Mental Health, Environment, Arts & Culture, Community Development, Food Security, Housing, Senior Services, Technology, Social Justice
-- For mission, write a polished version synthesized from all available info
-- For programs, include ALL programs you can identify from any source
-- For personnel/team, include everyone mentioned by name with their role
-- For outcomes/impact, include any numbers, percentages, or metrics mentioned
-- fieldConfidence should reflect how certain you are about each extracted field
-- Return ONLY valid JSON, no markdown code fences
+EXAMPLES of what to extract for focusAreas — use EXACT document language:
+- If documents say "boating safety education" → include "Boating Safety Education"
+- If documents say "advocacy and outreach" → include "Advocacy & Outreach"
+- If documents say "community engagement" → include "Community Engagement"
+- If documents say "environmental stewardship" → include "Environmental Stewardship"
+- If documents say "youth leadership development" → include "Youth Leadership Development"
+- If documents mention legislation like "Lucy's Law" → include in both focusAreas and includeKeywords
+
+EXAMPLES of what to extract for includeKeywords:
+- Legislation names (e.g., "Lucy's Law")
+- Initiative/campaign names (e.g., "FLY HIGH, BIRD", "Have Fun. Be Safe.")
+- Program names (e.g., "Jr. CREW Camp", "bLU CREW", "Boater Safety Summit")
+- Partner organizations (e.g., "U.S. Coast Guard", "Florida Fish and Wildlife Conservation Commission")
+- Industry terms (e.g., "watercraft safety", "recreational boating", "boater education requirements")
+- Geographic focus (e.g., "South Florida", "Miami-Dade County", "statewide Florida")
+- Task forces or committees mentioned
+- Any proper nouns related to the organization's work
+
+Return ONLY valid JSON, no markdown code fences.
 
 SOURCES:
 ${sourceSections.join("\n\n")}`

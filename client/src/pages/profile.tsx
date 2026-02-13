@@ -94,6 +94,7 @@ export default function Profile() {
   });
   const [newInclude, setNewInclude] = useState("");
   const [newExclude, setNewExclude] = useState("");
+  const [newFocusArea, setNewFocusArea] = useState("");
 
   useEffect(() => {
     if (nonprofit) {
@@ -152,6 +153,7 @@ export default function Profile() {
   const programs = (nonprofit?.programs || []) as Array<{ name: string; description: string }>;
   const personnel = (nonprofit?.personnel || []) as Array<{ name: string; title: string }>;
   const outcomes = (nonprofit?.outcomes || []) as Array<{ metric: string; value: string }>;
+  const narrativeBlocks = (nonprofit?.narrativeBlocks || {}) as Record<string, string>;
 
   return (
     <div className="p-6 space-y-6 max-w-4xl mx-auto">
@@ -285,24 +287,79 @@ export default function Profile() {
                 <ConfidenceIndicator level={confidence.focusAreas} />
               </CardTitle>
             </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-2 gap-2">
-                {FOCUS_AREAS.map((area) => (
-                  <label key={area} className="flex items-center gap-2 text-sm cursor-pointer">
-                    <Checkbox
-                      checked={form.focusAreas.includes(area)}
-                      onCheckedChange={(checked) => {
-                        setForm({
-                          ...form,
-                          focusAreas: checked
-                            ? [...form.focusAreas, area]
-                            : form.focusAreas.filter((a) => a !== area),
-                        });
-                      }}
-                    />
-                    {area}
-                  </label>
-                ))}
+            <CardContent className="space-y-4">
+              {form.focusAreas.filter((a) => !FOCUS_AREAS.includes(a as any)).length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground font-medium">Extracted from your documents</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {form.focusAreas
+                      .filter((a) => !FOCUS_AREAS.includes(a as any))
+                      .map((area, i) => (
+                        <Badge key={i} variant="secondary" className="gap-1" data-testid={`badge-focus-area-${i}`}>
+                          {area}
+                          <button
+                            onClick={() =>
+                              setForm({
+                                ...form,
+                                focusAreas: form.focusAreas.filter((a) => a !== area),
+                              })
+                            }
+                            className="ml-1"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </Badge>
+                      ))}
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <Input
+                  value={newFocusArea}
+                  onChange={(e) => setNewFocusArea(e.target.value)}
+                  placeholder="Add custom focus area..."
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newFocusArea.trim()) {
+                      setForm({ ...form, focusAreas: [...form.focusAreas, newFocusArea.trim()] });
+                      setNewFocusArea("");
+                    }
+                  }}
+                  data-testid="input-custom-focus-area"
+                />
+                <Button
+                  size="icon"
+                  variant="outline"
+                  onClick={() => {
+                    if (newFocusArea.trim()) {
+                      setForm({ ...form, focusAreas: [...form.focusAreas, newFocusArea.trim()] });
+                      setNewFocusArea("");
+                    }
+                  }}
+                  data-testid="button-add-focus-area"
+                >
+                  <Plus className="w-4 h-4" />
+                </Button>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground font-medium mb-2">Common categories</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {FOCUS_AREAS.map((area) => (
+                    <label key={area} className="flex items-center gap-2 text-sm cursor-pointer">
+                      <Checkbox
+                        checked={form.focusAreas.includes(area)}
+                        onCheckedChange={(checked) => {
+                          setForm({
+                            ...form,
+                            focusAreas: checked
+                              ? [...form.focusAreas, area]
+                              : form.focusAreas.filter((a) => a !== area),
+                          });
+                        }}
+                      />
+                      {area}
+                    </label>
+                  ))}
+                </div>
               </div>
             </CardContent>
           </Card>
@@ -453,7 +510,7 @@ export default function Profile() {
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground mb-3">
-              Grants MUST contain these keywords to match
+              Terms extracted from your documents for grant matching. Add or remove as needed.
             </p>
             <div className="flex items-center gap-2 mb-3">
               <Input
@@ -559,6 +616,49 @@ export default function Profile() {
           </CardContent>
         </Card>
       </div>
+
+      {narrativeBlocks && Object.keys(narrativeBlocks).some((k) => narrativeBlocks[k]) && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Sparkles className="w-4 h-4" />
+              Extracted Narratives
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {narrativeBlocks.advocacy_and_policy && (
+              <div>
+                <p className="text-sm font-medium mb-1">Advocacy & Policy</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="text-narrative-advocacy">{narrativeBlocks.advocacy_and_policy}</p>
+              </div>
+            )}
+            {narrativeBlocks.partnerships && (
+              <div>
+                <p className="text-sm font-medium mb-1">Partnerships & Collaborations</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="text-narrative-partnerships">{narrativeBlocks.partnerships}</p>
+              </div>
+            )}
+            {narrativeBlocks.impact_statement && (
+              <div>
+                <p className="text-sm font-medium mb-1">Impact Statement</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="text-narrative-impact">{narrativeBlocks.impact_statement}</p>
+              </div>
+            )}
+            {narrativeBlocks.programs_overview && (
+              <div>
+                <p className="text-sm font-medium mb-1">Programs Overview</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="text-narrative-programs">{narrativeBlocks.programs_overview}</p>
+              </div>
+            )}
+            {narrativeBlocks.organizational_history && (
+              <div>
+                <p className="text-sm font-medium mb-1">Organizational History</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="text-narrative-history">{narrativeBlocks.organizational_history}</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="flex justify-end">
         <Button

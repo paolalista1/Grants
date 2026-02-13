@@ -53,12 +53,22 @@ shared/
 - `GET /api/dashboard/stats` - Dashboard statistics
 
 ## Key Features
-1. **Document Upload & AI Profile Building** - Upload nonprofit docs, AI extracts profile
-2. **Grant Dashboard** - Stats, top matches, upcoming deadlines
-3. **Calendar View** - FullCalendar with color-coded grant deadlines
-4. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
-5. **Batch Application Generation** - Select multiple grants, generate applications via Claude
-6. **Application Review** - Edit generated responses, change status, download
+1. **Document Upload & AI Profile Building** - Upload nonprofit docs, AI extracts profile using VERBATIM language from documents (never paraphrases)
+2. **Verbatim Extraction** - Mission statement, programs, narratives all copied word-for-word from source documents. Focus areas extracted from actual document content, not limited to preset categories.
+3. **Grant-Matching Keywords** - AI extracts 50+ keywords from documents including legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms
+4. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page
+5. **Grant Dashboard** - Stats, top matches, upcoming deadlines
+6. **Calendar View** - FullCalendar with color-coded grant deadlines
+7. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
+8. **Batch Application Generation** - Select multiple grants, generate applications via Claude
+9. **Application Review** - Edit generated responses, change status, download
+
+## AI Extraction Philosophy
+- EXTRACT, never paraphrase or synthesize
+- Mission statement must be word-for-word from documents
+- Focus areas come directly from document language (not a preset list)
+- If information isn't in the documents, leave it null rather than guessing
+- pdf-parse v2.4.5 uses class-based API: `new PDFParse(data)`, `load()`, `getText()`
 
 ## Running
 - `npm run dev` - Start development server on port 5000
