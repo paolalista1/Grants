@@ -137,6 +137,32 @@ export default function Profile() {
   });
 
   const [scrapeIgOnly, setScrapeIgOnly] = useState(false);
+  const [scrapeWebOnly, setScrapeWebOnly] = useState(false);
+
+  const scrapeWebsiteOnly = async () => {
+    if (!websiteUrl.trim()) {
+      toast({ title: "No Website", description: "Enter a website URL to scrape.", variant: "destructive" });
+      return;
+    }
+    setScrapeWebOnly(true);
+    try {
+      const res = await fetch("/api/scrape/website", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: websiteUrl.trim() }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "Website scrape failed");
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/nonprofit"] });
+      toast({ title: "Website updated", description: "Latest website content has been scraped and saved." });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setScrapeWebOnly(false);
+    }
+  };
 
   const scrapeInstagramOnly = async () => {
     if (!instagramUrl.trim()) {
@@ -557,7 +583,97 @@ export default function Profile() {
         </CardContent>
       </Card>
 
-      {/* 5: Latest from Instagram */}
+      {/* 5: Latest from Website */}
+      {nonprofit?.websiteData && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Globe className="w-4 h-4" />
+              Latest from Website
+            </CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              {(nonprofit.websiteScrapedAt || (nonprofit.websiteData as any).scrapedAt) && (
+                <span className="text-xs text-muted-foreground" data-testid="text-web-scraped-at">
+                  Updated {new Date(nonprofit.websiteScrapedAt || (nonprofit.websiteData as any).scrapedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={scrapeWebsiteOnly}
+                disabled={scrapeWebOnly || !websiteUrl.trim()}
+                data-testid="button-refresh-website"
+              >
+                {scrapeWebOnly ? (
+                  <>
+                    <Sparkles className="w-3 h-3 mr-1 animate-spin" />
+                    Refreshing...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3 mr-1" />
+                    Refresh
+                  </>
+                )}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {(() => {
+              const webData = nonprofit.websiteData as any;
+              return (
+                <>
+                  {webData.title && (
+                    <div className="flex items-center gap-3 flex-wrap" data-testid="web-profile-info">
+                      <span className="text-sm font-medium" data-testid="text-web-title">{webData.title}</span>
+                      {nonprofit.websiteUrl && (
+                        <a
+                          href={nonprofit.websiteUrl.startsWith("http") ? nonprofit.websiteUrl : `https://${nonprofit.websiteUrl}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-sm text-muted-foreground underline"
+                          data-testid="link-web-url"
+                        >
+                          {nonprofit.websiteUrl}
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  {webData.metaDescription && (
+                    <div data-testid="text-web-description">
+                      <p className="text-sm text-muted-foreground mb-1">Description</p>
+                      <p className="text-sm">{webData.metaDescription}</p>
+                    </div>
+                  )}
+                  {webData.pages && webData.pages.length > 0 ? (
+                    <div className="space-y-3" data-testid="web-scraped-pages">
+                      <p className="text-sm font-medium">Pages Scraped ({webData.pages.length})</p>
+                      {webData.pages.map((page: any, idx: number) => (
+                        <div key={idx} className="border rounded-md p-3 space-y-1.5" data-testid={`web-page-${idx}`}>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge variant="secondary" data-testid={`badge-web-path-${idx}`}>
+                              {page.path}
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-muted-foreground line-clamp-3" data-testid={`text-web-snippet-${idx}`}>
+                            {page.snippet}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      Website metadata was captured but no page content could be scraped. Try clicking Refresh to re-scrape.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 6: Latest from Instagram */}
       {nonprofit?.instagramData && (nonprofit.instagramData as any).handle && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-2">

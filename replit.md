@@ -56,9 +56,11 @@ shared/
 1. **Document Upload & AI Profile Building** - Upload nonprofit docs, AI extracts profile using VERBATIM language from documents (never paraphrases)
 2. **Verbatim Extraction** - Mission statement, programs, narratives all copied word-for-word from source documents. Focus areas extracted from actual document content, not limited to preset categories.
 3. **Website & Instagram Scraping** - Profile page has website URL and Instagram fields. Website is scraped thoroughly (homepage + up to 10 subpages including /about, /mission, /boater-safety, /advocacy-legislation, /blu-crew, /scholarship, etc.). Website mission statement ALWAYS takes priority over 990 form.
+   - Website scraper stores structured data in `websiteData` JSONB column (title, metaDescription, pages with path + snippet, scrapedAt) + `websiteScrapedAt` timestamp
+   - "Latest from Website" card on profile page shows site title, meta description, list of scraped pages with content snippets, and standalone "Refresh" button
    - Instagram scraper uses `i.instagram.com` mobile API via curl (bypasses TLS fingerprinting) to get bio, followers, last 5 posts with verbatim captions, timestamps, and engagement metrics
    - "Latest from Instagram" card on profile page shows bio, follower/post count badges, and all recent posts with full captions
-   - Separate "Refresh" button updates only Instagram data without re-running AI extraction
+   - Separate "Refresh" buttons for both website and Instagram update only their respective data without re-running AI extraction
    - Instagram data stored in `instagramData` JSONB column + `instagramScrapedAt` timestamp
 4. **Grant-Matching Terms** - Single combined field (was separate "Focus Areas" + "Include Keywords") — AI extracts 100+ terms from documents including focus areas, cause areas, legislation names (Lucy's Law), program names (bLU CREW, Jr. CREW Camp), partner organizations, and industry terms. All used for grant matching.
 5. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page

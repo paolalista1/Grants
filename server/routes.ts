@@ -90,7 +90,19 @@ async function scrapeWebsitePage(pageUrl: string): Promise<string> {
   }
 }
 
-async function scrapeWebsite(url: string): Promise<string> {
+interface WebsiteScrapedData {
+  title: string;
+  metaDescription: string;
+  pages: Array<{ path: string; snippet: string }>;
+  scrapedAt: string;
+}
+
+interface WebsiteScrapeResult {
+  text: string;
+  data: WebsiteScrapedData;
+}
+
+async function scrapeWebsite(url: string): Promise<WebsiteScrapeResult> {
   try {
     let normalizedUrl = url.trim();
     if (!normalizedUrl.startsWith("http")) normalizedUrl = "https://" + normalizedUrl;
@@ -108,7 +120,7 @@ async function scrapeWebsite(url: string): Promise<string> {
       return res.text();
     })();
 
-    if (!mainHtml) return "";
+    if (!mainHtml) return { text: "", data: { title: "", metaDescription: "", pages: [], scrapedAt: new Date().toISOString() } };
     const $ = cheerio.load(mainHtml);
 
     const metaDescription = $('meta[name="description"]').attr("content") || "";
@@ -117,6 +129,10 @@ async function scrapeWebsite(url: string): Promise<string> {
 
     $("script, style, nav, footer, iframe, noscript, header").remove();
     const bodyText = $("body").text().replace(/\s+/g, " ").trim().slice(0, 25000);
+
+    const scrapedPages: Array<{ path: string; snippet: string }> = [
+      { path: "/", snippet: bodyText.slice(0, 500) },
+    ];
 
     const siteLinks: string[] = [];
     $("a[href]").each((_, el) => {
@@ -152,6 +168,7 @@ async function scrapeWebsite(url: string): Promise<string> {
         const subUrl = new URL(pagePath, normalizedUrl).href;
         const text = await scrapeWebsitePage(subUrl);
         if (text.length > 200) {
+          scrapedPages.push({ path: pagePath, snippet: text.slice(0, 500) });
           return `\n\n--- PAGE: ${pagePath} ---\n${text.slice(0, 15000)}`;
         }
         return "";
@@ -163,16 +180,26 @@ async function scrapeWebsite(url: string): Promise<string> {
       if (r.status === "fulfilled" && r.value) subpageTexts += r.value;
     }
 
-    return [
+    const fullText = [
       `WEBSITE TITLE: ${title}`,
       `META DESCRIPTION: ${metaDescription}`,
       `OG DESCRIPTION: ${ogDescription}`,
       `MAIN PAGE CONTENT:\n${bodyText}`,
       subpageTexts ? `SUBPAGE CONTENT:${subpageTexts}` : "",
     ].filter(Boolean).join("\n\n");
+
+    return {
+      text: fullText,
+      data: {
+        title,
+        metaDescription: metaDescription || ogDescription,
+        pages: scrapedPages,
+        scrapedAt: new Date().toISOString(),
+      },
+    };
   } catch (e: any) {
     console.error("Website scrape error:", e.message);
-    return "";
+    return { text: "", data: { title: "", metaDescription: "", pages: [], scrapedAt: new Date().toISOString() } };
   }
 }
 
@@ -632,8 +659,18 @@ export async function registerRoutes(
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "URL is required" });
 
-      const text = await scrapeWebsite(parsed.data.url);
-      res.json({ text, url: parsed.data.url });
+      const result = await scrapeWebsite(parsed.data.url);
+
+      const nonprofit = await storage.getNonprofit();
+      if (nonprofit) {
+        await storage.updateNonprofit(nonprofit.id, {
+          websiteData: result.data,
+          websiteScrapedAt: new Date(),
+          websiteUrl: parsed.data.url,
+        });
+      }
+
+      res.json({ text: result.text, data: result.data, url: parsed.data.url });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
