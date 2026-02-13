@@ -137,6 +137,33 @@ export default function Profile() {
     },
   });
 
+  const [scrapeIgOnly, setScrapeIgOnly] = useState(false);
+
+  const scrapeInstagramOnly = async () => {
+    if (!instagramUrl.trim()) {
+      toast({ title: "No Instagram", description: "Enter an Instagram URL or handle to scrape.", variant: "destructive" });
+      return;
+    }
+    setScrapeIgOnly(true);
+    try {
+      const res = await fetch("/api/scrape/instagram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: instagramUrl.trim() }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "Instagram scrape failed");
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/nonprofit"] });
+      toast({ title: "Instagram updated", description: "Latest Instagram posts and profile data have been refreshed." });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setScrapeIgOnly(false);
+    }
+  };
+
   const rescrapeAndExtract = async () => {
     if (!websiteUrl.trim() && !instagramUrl.trim()) {
       toast({ title: "No sources", description: "Enter a website URL or Instagram link to scrape.", variant: "destructive" });
@@ -343,6 +370,123 @@ export default function Profile() {
           </Button>
         </CardContent>
       </Card>
+
+      {nonprofit?.instagramData && (nonprofit.instagramData as any).handle && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Instagram className="w-4 h-4" />
+              Latest from Instagram
+            </CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              {(nonprofit.instagramData as any).scrapedAt && (
+                <span className="text-xs text-muted-foreground" data-testid="text-ig-scraped-at">
+                  Updated {new Date((nonprofit.instagramData as any).scrapedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={scrapeInstagramOnly}
+                disabled={scrapeIgOnly || !instagramUrl.trim()}
+                data-testid="button-refresh-instagram"
+              >
+                {scrapeIgOnly ? (
+                  <>
+                    <Sparkles className="w-3 h-3 mr-1 animate-spin" />
+                    Refreshing...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3 mr-1" />
+                    Refresh
+                  </>
+                )}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {(() => {
+              const igData = nonprofit.instagramData as any;
+              return (
+                <>
+                  <div className="flex items-center gap-4 flex-wrap" data-testid="ig-profile-stats">
+                    {igData.profileName && (
+                      <span className="text-sm font-medium" data-testid="text-ig-name">{igData.profileName}</span>
+                    )}
+                    <a
+                      href={`https://www.instagram.com/${igData.handle}/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sm text-muted-foreground"
+                      data-testid="link-ig-handle"
+                    >
+                      @{igData.handle}
+                    </a>
+                    {igData.followerCount !== null && igData.followerCount !== undefined && (
+                      <Badge variant="secondary" data-testid="badge-ig-followers">
+                        <Users className="w-3 h-3 mr-1" />
+                        {igData.followerCount.toLocaleString()} followers
+                      </Badge>
+                    )}
+                    {igData.postCount !== null && igData.postCount !== undefined && (
+                      <Badge variant="secondary" data-testid="badge-ig-posts">
+                        <BarChart3 className="w-3 h-3 mr-1" />
+                        {igData.postCount.toLocaleString()} posts
+                      </Badge>
+                    )}
+                  </div>
+                  {igData.bio && (
+                    <div data-testid="text-ig-bio">
+                      <p className="text-sm text-muted-foreground mb-1">Bio</p>
+                      <p className="text-sm">{igData.bio}</p>
+                    </div>
+                  )}
+                  {igData.recentPosts && igData.recentPosts.length > 0 && (
+                    <div className="space-y-3" data-testid="ig-recent-posts">
+                      <p className="text-sm font-medium">Recent Posts ({igData.recentPosts.length})</p>
+                      {igData.recentPosts.map((post: any, idx: number) => (
+                        <div key={idx} className="border rounded-md p-3 space-y-1.5" data-testid={`ig-post-${idx}`}>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-xs text-muted-foreground">
+                              {post.timestamp ? new Date(post.timestamp).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "Unknown date"}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {post.likes !== null && post.likes !== undefined && (
+                                <span className="text-xs text-muted-foreground">{post.likes.toLocaleString()} likes</span>
+                              )}
+                              {post.comments !== null && post.comments !== undefined && (
+                                <span className="text-xs text-muted-foreground">{post.comments.toLocaleString()} comments</span>
+                              )}
+                              {post.shortcode && (
+                                <a
+                                  href={`https://www.instagram.com/p/${post.shortcode}/`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-xs text-muted-foreground underline"
+                                  data-testid={`link-ig-post-${idx}`}
+                                >
+                                  View
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-sm whitespace-pre-wrap" data-testid={`text-ig-caption-${idx}`}>{post.caption}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(!igData.recentPosts || igData.recentPosts.length === 0) && (
+                    <p className="text-sm text-muted-foreground">
+                      Profile info was captured but individual posts could not be scraped. For full post access, connect the official Instagram API later.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

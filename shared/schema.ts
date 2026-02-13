@@ -23,6 +23,24 @@ export const nonprofits = pgTable("nonprofits", {
   profileComplete: boolean("profile_complete").default(false),
   websiteUrl: text("website_url"),
   instagramUrl: text("instagram_url"),
+  instagramData: jsonb("instagram_data").$type<{
+    handle: string;
+    bio: string | null;
+    followerCount: number | null;
+    followingCount: number | null;
+    postCount: number | null;
+    profileName: string | null;
+    recentPosts: Array<{
+      caption: string;
+      timestamp: string;
+      likes: number | null;
+      comments: number | null;
+      type: string;
+      shortcode: string;
+    }>;
+    scrapedAt: string;
+  }>(),
+  instagramScrapedAt: timestamp("instagram_scraped_at"),
   fieldConfidence: jsonb("field_confidence").$type<Record<string, string>>(),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });

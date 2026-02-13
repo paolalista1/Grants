@@ -176,54 +176,285 @@ async function scrapeWebsite(url: string): Promise<string> {
   }
 }
 
-async function scrapeInstagram(urlOrHandle: string): Promise<string> {
-  try {
-    let handle = urlOrHandle.trim();
-    if (handle.includes("instagram.com")) {
-      const match = handle.match(/instagram\.com\/([^\/\?]+)/);
-      if (match) handle = match[1];
-    }
-    handle = handle.replace(/^@/, "");
+interface InstagramPost {
+  caption: string;
+  timestamp: string;
+  likes: number | null;
+  comments: number | null;
+  type: string;
+  shortcode: string;
+}
 
-    const profileUrl = `https://www.instagram.com/${handle}/`;
+interface InstagramData {
+  handle: string;
+  bio: string | null;
+  followerCount: number | null;
+  followingCount: number | null;
+  postCount: number | null;
+  profileName: string | null;
+  recentPosts: InstagramPost[];
+  scrapedAt: string;
+}
+
+function parseInstagramHandle(urlOrHandle: string): string {
+  let handle = urlOrHandle.trim();
+  if (handle.includes("instagram.com")) {
+    const match = handle.match(/instagram\.com\/([^\/\?]+)/);
+    if (match) handle = match[1];
+  }
+  return handle.replace(/^@/, "").replace(/\/$/, "");
+}
+
+function parseFollowerCount(text: string): number | null {
+  const match = text.match(/([\d,.]+[KkMm]?)\s*Followers/i);
+  if (!match) return null;
+  let val = match[1].replace(/,/g, "");
+  if (val.match(/[Kk]$/)) return Math.round(parseFloat(val) * 1000);
+  if (val.match(/[Mm]$/)) return Math.round(parseFloat(val) * 1000000);
+  return parseInt(val, 10) || null;
+}
+
+function parseFollowingCount(text: string): number | null {
+  const match = text.match(/([\d,.]+[KkMm]?)\s*Following/i);
+  if (!match) return null;
+  let val = match[1].replace(/,/g, "");
+  if (val.match(/[Kk]$/)) return Math.round(parseFloat(val) * 1000);
+  if (val.match(/[Mm]$/)) return Math.round(parseFloat(val) * 1000000);
+  return parseInt(val, 10) || null;
+}
+
+function parsePostCount(text: string): number | null {
+  const match = text.match(/([\d,.]+[KkMm]?)\s*Posts/i);
+  if (!match) return null;
+  let val = match[1].replace(/,/g, "");
+  return parseInt(val, 10) || null;
+}
+
+async function scrapeInstagramGraphQL(handle: string): Promise<InstagramData | null> {
+  try {
+    const { execSync } = await import("child_process");
+    const url = `https://i.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(handle)}`;
+    const curlCmd = `curl -s --max-time 15 "${url}" -H "User-Agent: Instagram 76.0.0.15.395 Android (24/7.0; 640dpi; 1440x2560; samsung; SM-G930F; herolte; samsungexynos8890; en_US; 138226743)" -H "X-IG-App-ID: 936619743392459"`;
+    
+    let rawJson: string;
+    try {
+      rawJson = execSync(curlCmd, { timeout: 20000, encoding: "utf8", maxBuffer: 5 * 1024 * 1024 });
+    } catch (curlErr: any) {
+      console.log(`Instagram curl failed for @${handle}: ${curlErr.message}`);
+      return null;
+    }
+
+    if (!rawJson || rawJson.trim().length === 0) {
+      console.log(`Instagram returned empty response for @${handle}`);
+      return null;
+    }
+
+    const data = JSON.parse(rawJson);
+    const user = data?.data?.user;
+    if (!user) return null;
+
+    const posts: InstagramPost[] = [];
+    const edges = user.edge_owner_to_timeline_media?.edges || [];
+    for (const edge of edges.slice(0, 5)) {
+      const node = edge.node;
+      const captionEdges = node.edge_media_to_caption?.edges || [];
+      const caption = captionEdges[0]?.node?.text || "";
+      if (!caption) continue;
+      posts.push({
+        caption,
+        timestamp: node.taken_at_timestamp ? new Date(node.taken_at_timestamp * 1000).toISOString() : "",
+        likes: node.edge_liked_by?.count ?? node.edge_media_preview_like?.count ?? null,
+        comments: node.edge_media_to_comment?.count ?? null,
+        type: node.is_video ? "video" : (node.edge_sidecar_to_children ? "carousel" : "image"),
+        shortcode: node.shortcode || "",
+      });
+    }
+
+    return {
+      handle,
+      bio: user.biography || null,
+      followerCount: user.edge_followed_by?.count ?? null,
+      followingCount: user.edge_follow?.count ?? null,
+      postCount: user.edge_owner_to_timeline_media?.count ?? null,
+      profileName: user.full_name || null,
+      recentPosts: posts,
+      scrapedAt: new Date().toISOString(),
+    };
+  } catch (e: any) {
+    console.log(`Instagram GraphQL scrape failed for @${handle}: ${e.message}`);
+    return null;
+  }
+}
+
+async function scrapeInstagramHTML(handle: string): Promise<InstagramData> {
+  const profileUrl = `https://www.instagram.com/${handle}/`;
+  const result: InstagramData = {
+    handle,
+    bio: null,
+    followerCount: null,
+    followingCount: null,
+    postCount: null,
+    profileName: null,
+    recentPosts: [],
+    scrapedAt: new Date().toISOString(),
+  };
+
+  try {
     const res = await fetch(profileUrl, {
       headers: {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-Mode": "navigate",
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
     });
 
-    if (!res.ok) return `Instagram handle: @${handle} (could not fetch profile page)`;
+    if (!res.ok) return result;
     const html = await res.text();
     const $ = cheerio.load(html);
 
     const ogDescription = $('meta[property="og:description"]').attr("content") || "";
     const ogTitle = $('meta[property="og:title"]').attr("content") || "";
     const metaDescription = $('meta[name="description"]').attr("content") || "";
+    const combinedMeta = ogDescription + " " + metaDescription;
+
+    result.followerCount = parseFollowerCount(combinedMeta);
+    result.followingCount = parseFollowingCount(combinedMeta);
+    result.postCount = parsePostCount(combinedMeta);
+
+    if (ogTitle) {
+      const titleMatch = ogTitle.match(/^(.+?)\s*\(@/);
+      if (titleMatch) result.profileName = titleMatch[1].trim();
+    }
+
+    const bioMatch = combinedMeta.match(/on Instagram:\s*["""](.+?)["""]$/s) ||
+                     combinedMeta.match(/on Instagram:\s*["""](.+)/s);
+    if (bioMatch) {
+      result.bio = bioMatch[1].replace(/["""]$/, "").trim();
+    }
 
     const jsonLdScripts = $('script[type="application/ld+json"]').map((_, el) => $(el).html()).get();
-    let jsonLdInfo = "";
     for (const script of jsonLdScripts) {
       try {
         const data = JSON.parse(script || "");
-        if (data.description) jsonLdInfo += data.description + " ";
-        if (data.name) jsonLdInfo += `Name: ${data.name} `;
+        if (data.description && !result.bio) result.bio = data.description;
+        if (data.name && !result.profileName) result.profileName = data.name;
       } catch {}
     }
 
-    return [
-      `INSTAGRAM PROFILE: @${handle}`,
-      ogTitle ? `PROFILE TITLE: ${ogTitle}` : "",
-      ogDescription ? `PROFILE BIO: ${ogDescription}` : "",
-      metaDescription ? `META: ${metaDescription}` : "",
-      jsonLdInfo ? `ADDITIONAL INFO: ${jsonLdInfo}` : "",
-    ].filter(Boolean).join("\n");
+    const scripts = $("script").map((_, el) => $(el).html()).get();
+    for (const script of scripts) {
+      if (!script) continue;
+      try {
+        if (script.includes("window._sharedData")) {
+          const jsonStr = script.split("window._sharedData = ")[1]?.split(";</script>")[0]?.split(";")[0];
+          if (jsonStr) {
+            const sharedData = JSON.parse(jsonStr);
+            const userData = sharedData?.entry_data?.ProfilePage?.[0]?.graphql?.user;
+            if (userData) {
+              result.bio = userData.biography || result.bio;
+              result.followerCount = userData.edge_followed_by?.count ?? result.followerCount;
+              result.followingCount = userData.edge_follow?.count ?? result.followingCount;
+              result.postCount = userData.edge_owner_to_timeline_media?.count ?? result.postCount;
+              result.profileName = userData.full_name || result.profileName;
+
+              const edges = userData.edge_owner_to_timeline_media?.edges || [];
+              for (const edge of edges.slice(0, 5)) {
+                const node = edge.node;
+                const captionEdges = node.edge_media_to_caption?.edges || [];
+                const caption = captionEdges[0]?.node?.text || "";
+                if (!caption) continue;
+                result.recentPosts.push({
+                  caption,
+                  timestamp: node.taken_at_timestamp ? new Date(node.taken_at_timestamp * 1000).toISOString() : "",
+                  likes: node.edge_liked_by?.count ?? null,
+                  comments: node.edge_media_to_comment?.count ?? null,
+                  type: node.is_video ? "video" : "image",
+                  shortcode: node.shortcode || "",
+                });
+              }
+            }
+          }
+        }
+
+        if (script.includes("xdt_api__v1__feed__user_timeline_graphql_connection")) {
+          const jsonMatch = script.match(/\{.*"xdt_api__v1__feed__user_timeline_graphql_connection".*\}/s);
+          if (jsonMatch) {
+            const feedData = JSON.parse(jsonMatch[0]);
+            const edges = feedData?.xdt_api__v1__feed__user_timeline_graphql_connection?.edges || [];
+            if (edges.length > 0 && result.recentPosts.length === 0) {
+              for (const edge of edges.slice(0, 5)) {
+                const node = edge.node;
+                const caption = node.caption?.text || "";
+                if (!caption) continue;
+                result.recentPosts.push({
+                  caption,
+                  timestamp: node.taken_at ? new Date(node.taken_at * 1000).toISOString() : "",
+                  likes: node.like_count ?? null,
+                  comments: node.comment_count ?? null,
+                  type: node.media_type === 2 ? "video" : (node.carousel_media ? "carousel" : "image"),
+                  shortcode: node.code || "",
+                });
+              }
+            }
+          }
+        }
+      } catch {}
+    }
   } catch (e: any) {
-    console.error("Instagram scrape error:", e.message);
-    return `Instagram handle provided but could not be scraped: ${urlOrHandle}`;
+    console.error("Instagram HTML scrape error:", e.message);
   }
+
+  return result;
+}
+
+async function scrapeInstagram(urlOrHandle: string): Promise<{ text: string; data: InstagramData }> {
+  const handle = parseInstagramHandle(urlOrHandle);
+  if (!handle) {
+    return {
+      text: `Instagram handle provided but could not be parsed: ${urlOrHandle}`,
+      data: { handle: "", bio: null, followerCount: null, followingCount: null, postCount: null, profileName: null, recentPosts: [], scrapedAt: new Date().toISOString() },
+    };
+  }
+
+  let igData = await scrapeInstagramGraphQL(handle);
+  if (!igData || (!igData.bio && igData.recentPosts.length === 0)) {
+    console.log(`GraphQL failed or empty for @${handle}, falling back to HTML scraping`);
+    const htmlData = await scrapeInstagramHTML(handle);
+    if (igData && igData.bio) {
+      htmlData.bio = igData.bio;
+      htmlData.followerCount = igData.followerCount ?? htmlData.followerCount;
+      htmlData.followingCount = igData.followingCount ?? htmlData.followingCount;
+      htmlData.postCount = igData.postCount ?? htmlData.postCount;
+      htmlData.profileName = igData.profileName ?? htmlData.profileName;
+    }
+    igData = htmlData;
+  }
+
+  const textParts = [`INSTAGRAM PROFILE: @${handle}`];
+  if (igData.profileName) textParts.push(`PROFILE NAME: ${igData.profileName}`);
+  if (igData.bio) textParts.push(`BIO: ${igData.bio}`);
+  if (igData.followerCount !== null) textParts.push(`FOLLOWERS: ${igData.followerCount.toLocaleString()}`);
+  if (igData.followingCount !== null) textParts.push(`FOLLOWING: ${igData.followingCount.toLocaleString()}`);
+  if (igData.postCount !== null) textParts.push(`TOTAL POSTS: ${igData.postCount.toLocaleString()}`);
+
+  if (igData.recentPosts.length > 0) {
+    textParts.push(`\n--- RECENT POSTS (last ${igData.recentPosts.length}) ---`);
+    for (let i = 0; i < igData.recentPosts.length; i++) {
+      const post = igData.recentPosts[i];
+      const date = post.timestamp ? new Date(post.timestamp).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }) : "Unknown date";
+      textParts.push(`\nPOST ${i + 1} (${date}):`);
+      textParts.push(`CAPTION: ${post.caption}`);
+      const engagement = [];
+      if (post.likes !== null) engagement.push(`${post.likes.toLocaleString()} likes`);
+      if (post.comments !== null) engagement.push(`${post.comments.toLocaleString()} comments`);
+      if (engagement.length > 0) textParts.push(`ENGAGEMENT: ${engagement.join(", ")}`);
+    }
+  }
+
+  return { text: textParts.join("\n"), data: igData };
 }
 
 export async function registerRoutes(
@@ -414,8 +645,18 @@ export async function registerRoutes(
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "Instagram URL or handle is required" });
 
-      const text = await scrapeInstagram(parsed.data.url);
-      res.json({ text, handle: parsed.data.url });
+      const result = await scrapeInstagram(parsed.data.url);
+
+      const nonprofit = await storage.getNonprofit();
+      if (nonprofit) {
+        await storage.updateNonprofit(nonprofit.id, {
+          instagramData: result.data,
+          instagramScrapedAt: new Date(),
+          instagramUrl: parsed.data.url,
+        });
+      }
+
+      res.json({ text: result.text, data: result.data, handle: parsed.data.url });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -446,7 +687,7 @@ export async function registerRoutes(
       const sourceSections: string[] = [];
       if (documentText) sourceSections.push(`=== UPLOADED DOCUMENTS ===\n${documentText}`);
       if (websiteText) sourceSections.push(`=== ORGANIZATION WEBSITE (THIS IS THE MOST AUTHORITATIVE SOURCE FOR THE MISSION STATEMENT) ===\n${(websiteText as string).slice(0, 80000)}`);
-      if (instagramText) sourceSections.push(`=== INSTAGRAM PROFILE ===\n${instagramText}`);
+      if (instagramText) sourceSections.push(`=== INSTAGRAM PROFILE (VALUABLE SOURCE FOR RECENT UPDATES, EVENTS, PROGRAMS, DATES, AND COMMUNITY ACTIVITIES — EXTRACT VERBATIM) ===\n${instagramText}`);
 
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
