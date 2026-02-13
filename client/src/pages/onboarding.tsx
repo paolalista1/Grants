@@ -31,6 +31,8 @@ interface UploadedFile {
   id: number;
   filename: string;
   status: "uploading" | "done" | "error";
+  textExtracted?: boolean;
+  textLength?: number;
 }
 
 export default function Onboarding() {
@@ -75,7 +77,7 @@ export default function Onboarding() {
           setFiles((prev) =>
             prev.map((f) =>
               f.filename === file.name && f.status === "uploading"
-                ? { ...f, id: doc.id, status: "done" }
+                ? { ...f, id: doc.id, status: "done", textExtracted: doc.textExtracted, textLength: doc.textLength }
                 : f
             )
           );
@@ -310,7 +312,13 @@ export default function Onboarding() {
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {file.status === "uploading" && <Loader2 className="w-3 h-3 animate-spin" />}
-                  {file.status === "done" && <CheckCircle2 className="w-3 h-3 text-emerald-500" />}
+                  {file.status === "done" && file.textExtracted && <CheckCircle2 className="w-3 h-3 text-emerald-500" />}
+                  {file.status === "done" && file.textExtracted === false && (
+                    <Badge variant="secondary" className="text-[10px] text-amber-600 dark:text-amber-400">
+                      <AlertCircle className="w-3 h-3 mr-0.5" />
+                      No text found
+                    </Badge>
+                  )}
                   {file.status === "error" && <AlertCircle className="w-3 h-3 text-destructive" />}
                   <Button
                     size="icon"

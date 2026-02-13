@@ -221,10 +221,15 @@ export default function Documents() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {doc.extractedText && (
+                    {doc.extractedText && doc.extractedText.trim().length > 10 ? (
                       <Badge variant="secondary" className="text-[10px]">
                         <CheckCircle2 className="w-3 h-3 mr-1" />
                         Processed
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="text-[10px] text-amber-600 dark:text-amber-400">
+                        <AlertCircle className="w-3 h-3 mr-1" />
+                        No text
                       </Badge>
                     )}
                     <Button

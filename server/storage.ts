@@ -23,6 +23,7 @@ export interface IStorage {
   getDocuments(): Promise<Document[]>;
   getDocument(id: number): Promise<Document | undefined>;
   createDocument(data: InsertDocument): Promise<Document>;
+  updateDocument(id: number, data: Partial<InsertDocument>): Promise<Document>;
   deleteDocument(id: number): Promise<void>;
 
   getApplications(): Promise<(Application & { grant?: Grant })[]>;
@@ -94,6 +95,11 @@ export class DatabaseStorage implements IStorage {
 
   async createDocument(data: InsertDocument): Promise<Document> {
     const [result] = await db.insert(documents).values(data).returning();
+    return result;
+  }
+
+  async updateDocument(id: number, data: Partial<InsertDocument>): Promise<Document> {
+    const [result] = await db.update(documents).set(data).where(eq(documents.id, id)).returning();
     return result;
   }
 

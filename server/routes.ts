@@ -28,10 +28,17 @@ async function extractTextFromFile(filePath: string, filename: string): Promise<
   const ext = path.extname(filename).toLowerCase();
   try {
     if (ext === ".pdf") {
-      const pdfParse = (await import("pdf-parse")).default;
+      const { PDFParse } = await import("pdf-parse");
       const buffer = fs.readFileSync(filePath);
-      const data = await pdfParse(buffer);
-      return data.text;
+      const uint8 = new Uint8Array(buffer);
+      const parser = new PDFParse(uint8) as any;
+      await parser.load();
+      const result = await parser.getText();
+      const text = (typeof result === "string" ? result : result?.text) || "";
+      if (!text.trim() || text.trim().length < 10) {
+        console.warn(`PDF "${filename}" produced minimal text (${text.length} chars) - may be scanned/image-based`);
+      }
+      return text;
     }
     if (ext === ".docx" || ext === ".doc") {
       const mammoth = await import("mammoth");
@@ -41,9 +48,25 @@ async function extractTextFromFile(filePath: string, filename: string): Promise<
     if (ext === ".txt" || ext === ".csv") {
       return fs.readFileSync(filePath, "utf-8");
     }
+    if (ext === ".xls" || ext === ".xlsx") {
+      try {
+        const XLSX = await import("xlsx");
+        const workbook = XLSX.readFile(filePath);
+        let allText = "";
+        for (const sheetName of workbook.SheetNames) {
+          const sheet = workbook.Sheets[sheetName];
+          const csv = XLSX.utils.sheet_to_csv(sheet);
+          allText += `\n--- Sheet: ${sheetName} ---\n${csv}`;
+        }
+        return allText;
+      } catch {
+        console.warn(`xlsx module not available for ${filename}`);
+        return "";
+      }
+    }
     return "";
-  } catch (e) {
-    console.error(`Error extracting text from ${filename}:`, e);
+  } catch (e: any) {
+    console.error(`Error extracting text from ${filename}:`, e.message || e);
     return "";
   }
 }
@@ -285,7 +308,34 @@ export async function registerRoutes(
         docType: path.extname(req.file.originalname).replace(".", ""),
         extractedText: extractedText || null,
       });
-      res.status(201).json(doc);
+      res.status(201).json({
+        ...doc,
+        textExtracted: !!extractedText && extractedText.trim().length > 0,
+        textLength: extractedText?.length || 0,
+      });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/documents/reextract", async (_req, res) => {
+    try {
+      const docs = await storage.getDocuments();
+      const results: { id: number; filename: string; textLength: number; success: boolean }[] = [];
+      for (const doc of docs) {
+        if (doc.filePath && fs.existsSync(doc.filePath)) {
+          const text = await extractTextFromFile(doc.filePath, doc.filename);
+          if (text && text.trim().length > 0) {
+            await storage.updateDocument(doc.id, { extractedText: text });
+            results.push({ id: doc.id, filename: doc.filename, textLength: text.length, success: true });
+          } else {
+            results.push({ id: doc.id, filename: doc.filename, textLength: 0, success: false });
+          }
+        } else {
+          results.push({ id: doc.id, filename: doc.filename, textLength: 0, success: false });
+        }
+      }
+      res.json({ message: "Re-extraction complete", results });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
