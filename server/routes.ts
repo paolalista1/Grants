@@ -1,16 +1,405 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { insertNonprofitSchema, insertGrantSchema } from "@shared/schema";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+
+const upload = multer({
+  dest: "uploads/",
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv"];
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, allowed.includes(ext));
+  },
+});
+
+const anthropic = new Anthropic({
+  apiKey: process.env.AI_INTEGRATIONS_ANTHROPIC_API_KEY,
+  baseURL: process.env.AI_INTEGRATIONS_ANTHROPIC_BASE_URL,
+});
+
+async function extractTextFromFile(filePath: string, filename: string): Promise<string> {
+  const ext = path.extname(filename).toLowerCase();
+  try {
+    if (ext === ".pdf") {
+      const pdfParse = (await import("pdf-parse")).default;
+      const buffer = fs.readFileSync(filePath);
+      const data = await pdfParse(buffer);
+      return data.text;
+    }
+    if (ext === ".docx" || ext === ".doc") {
+      const mammoth = await import("mammoth");
+      const result = await mammoth.extractRawText({ path: filePath });
+      return result.value;
+    }
+    if (ext === ".txt" || ext === ".csv") {
+      return fs.readFileSync(filePath, "utf-8");
+    }
+    return "";
+  } catch (e) {
+    console.error(`Error extracting text from ${filename}:`, e);
+    return "";
+  }
+}
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // put application routes here
-  // prefix all routes with /api
 
-  // use storage to perform CRUD operations on the storage interface
-  // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
+  app.get("/api/nonprofit", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) return res.status(404).json({ message: "No nonprofit profile found" });
+      res.json(nonprofit);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/nonprofit", async (req, res) => {
+    try {
+      const parsed = insertNonprofitSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      }
+      const nonprofit = await storage.createNonprofit(parsed.data);
+      res.status(201).json(nonprofit);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/nonprofit/:id", async (req, res) => {
+    try {
+      const parsed = insertNonprofitSchema.partial().safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      }
+      const nonprofit = await storage.updateNonprofit(parseInt(req.params.id), parsed.data);
+      res.json(nonprofit);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/grants", async (_req, res) => {
+    try {
+      const grants = await storage.getGrants();
+      res.json(grants);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/grants/:id", async (req, res) => {
+    try {
+      const grant = await storage.getGrant(parseInt(req.params.id));
+      if (!grant) return res.status(404).json({ message: "Grant not found" });
+      res.json(grant);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grants", async (req, res) => {
+    try {
+      const parsed = insertGrantSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      }
+      const grant = await storage.createGrant(parsed.data);
+      res.status(201).json(grant);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/grants/:id", async (req, res) => {
+    try {
+      const parsed = insertGrantSchema.partial().safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() });
+      }
+      const grant = await storage.updateGrant(parseInt(req.params.id), parsed.data);
+      res.json(grant);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/grants/:id", async (req, res) => {
+    try {
+      await storage.deleteGrant(parseInt(req.params.id));
+      res.status(204).send();
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/documents", async (_req, res) => {
+    try {
+      const docs = await storage.getDocuments();
+      res.json(docs);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ message: "No file uploaded" });
+      const extractedText = await extractTextFromFile(req.file.path, req.file.originalname);
+      const doc = await storage.createDocument({
+        filename: req.file.originalname,
+        filePath: req.file.path,
+        docType: path.extname(req.file.originalname).replace(".", ""),
+        extractedText: extractedText || null,
+      });
+      res.status(201).json(doc);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/documents/:id", async (req, res) => {
+    try {
+      const doc = await storage.getDocument(parseInt(req.params.id));
+      if (doc && doc.filePath) {
+        try { fs.unlinkSync(doc.filePath); } catch {}
+      }
+      await storage.deleteDocument(parseInt(req.params.id));
+      res.status(204).send();
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/documents/extract-profile", async (_req, res) => {
+    try {
+      const docs = await storage.getDocuments();
+      if (docs.length === 0) return res.status(400).json({ message: "No documents uploaded" });
+
+      const combinedText = docs
+        .map((d) => d.extractedText || "")
+        .filter(Boolean)
+        .join("\n\n---DOCUMENT SEPARATOR---\n\n")
+        .slice(0, 50000);
+
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 4096,
+        messages: [{
+          role: "user",
+          content: `Extract every piece of useful nonprofit information from these documents. Return a JSON object with these fields:
+{
+  "name": "organization name",
+  "ein": "EIN number if found",
+  "mission": "mission statement",
+  "founded": "year founded",
+  "annualBudget": number or null,
+  "serviceArea": ["states/regions served"],
+  "focusAreas": ["area1", "area2"],
+  "programs": [{"name": "program name", "description": "description"}],
+  "outcomes": [{"metric": "metric name", "value": "value"}],
+  "personnel": [{"name": "person name", "title": "their title"}],
+  "narrativeBlocks": {"organizational_history": "...", "programs_overview": "...", "impact_statement": "..."}
+}
+
+Only include fields you can find evidence for. Return ONLY valid JSON, no markdown.
+
+DOCUMENTS:
+${combinedText}`
+        }],
+      });
+
+      const responseText = message.content[0].type === "text" ? message.content[0].text : "";
+      let profileData;
+      try {
+        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+        profileData = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(responseText);
+      } catch {
+        return res.status(500).json({ message: "Failed to parse AI response" });
+      }
+
+      const existing = await storage.getNonprofit();
+      let nonprofit;
+      if (existing) {
+        nonprofit = await storage.updateNonprofit(existing.id, profileData);
+      } else {
+        nonprofit = await storage.createNonprofit({
+          name: profileData.name || "My Nonprofit",
+          ...profileData,
+        });
+      }
+
+      res.json(nonprofit);
+    } catch (e: any) {
+      console.error("Profile extraction error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/applications", async (_req, res) => {
+    try {
+      const apps = await storage.getApplications();
+      res.json(apps);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/applications/:id", async (req, res) => {
+    try {
+      const appResult = await storage.getApplication(parseInt(req.params.id));
+      if (!appResult) return res.status(404).json({ message: "Application not found" });
+      res.json(appResult);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/applications/:id", async (req, res) => {
+    try {
+      const appResult = await storage.updateApplication(parseInt(req.params.id), req.body);
+      res.json(appResult);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/applications/generate", async (req, res) => {
+    try {
+      const schema = z.object({ grantId: z.number() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "grantId is required" });
+      }
+
+      const grant = await storage.getGrant(parsed.data.grantId);
+      if (!grant) return res.status(404).json({ message: "Grant not found" });
+
+      const nonprofit = await storage.getNonprofit();
+      const profileInfo = nonprofit
+        ? `Organization: ${nonprofit.name}\nEIN: ${nonprofit.ein || "N/A"}\nMission: ${nonprofit.mission || "N/A"}\nFounded: ${nonprofit.founded || "N/A"}\nAnnual Budget: $${nonprofit.annualBudget || "N/A"}\nFocus Areas: ${nonprofit.focusAreas?.join(", ") || "N/A"}\nService Area: ${nonprofit.serviceArea?.join(", ") || "N/A"}`
+        : "No nonprofit profile available. Generate generic responses.";
+
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 8192,
+        messages: [{
+          role: "user",
+          content: `You are a professional grant writer. Generate a complete application for this grant.
+
+NONPROFIT PROFILE:
+${profileInfo}
+
+GRANT DETAILS:
+Title: ${grant.title}
+Funder: ${grant.funder}
+Amount Range: $${grant.amountMin || "?"} - $${grant.amountMax || "?"}
+Focus Areas: ${grant.focusAreas?.join(", ") || "General"}
+Description: ${grant.description || "N/A"}
+Eligibility: ${grant.eligibility || "N/A"}
+
+Generate responses for common grant application questions. Return ONLY valid JSON:
+{
+  "recommended_amount": number,
+  "amount_justification": "brief explanation",
+  "responses": {
+    "Organization Mission & History": "500 word response...",
+    "Program Description": "750 word response...",
+    "Target Population & Need": "500 word response...",
+    "Goals & Objectives": "400 word response...",
+    "Evaluation Plan": "300 word response...",
+    "Sustainability Plan": "300 word response..."
+  },
+  "budget_table": [
+    {"line_item": "Personnel", "amount": number},
+    {"line_item": "Program Supplies", "amount": number},
+    {"line_item": "Travel", "amount": number},
+    {"line_item": "Administrative", "amount": number}
+  ]
+}
+
+Write compelling, specific, outcome-focused responses. Be concise.`
+        }],
+      });
+
+      const responseText = message.content[0].type === "text" ? message.content[0].text : "";
+      let appData;
+      try {
+        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+        appData = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(responseText);
+      } catch {
+        return res.status(500).json({ message: "Failed to parse AI response" });
+      }
+
+      const application = await storage.createApplication({
+        grantId: grant.id,
+        nonprofitId: nonprofit?.id || null,
+        generatedResponses: appData.responses || {},
+        recommendedAmount: appData.recommended_amount || null,
+        amountJustification: appData.amount_justification || null,
+        budgetTable: appData.budget_table || [],
+        status: "drafting",
+      });
+
+      res.status(201).json(application);
+    } catch (e: any) {
+      console.error("Application generation error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/applications/:id/download", async (req, res) => {
+    try {
+      const appResult = await storage.getApplication(parseInt(req.params.id));
+      if (!appResult) return res.status(404).json({ message: "Application not found" });
+
+      let content = `GRANT APPLICATION\n${"=".repeat(50)}\n\n`;
+      content += `Grant: ${appResult.grant?.title || "Unknown"}\n`;
+      content += `Funder: ${appResult.grant?.funder || "Unknown"}\n`;
+      content += `Recommended Amount: $${appResult.recommendedAmount?.toLocaleString() || "N/A"}\n`;
+      if (appResult.amountJustification) content += `Justification: ${appResult.amountJustification}\n`;
+      content += `\n${"=".repeat(50)}\n\n`;
+
+      if (appResult.generatedResponses) {
+        const responses = appResult.generatedResponses as Record<string, string>;
+        for (const [question, answer] of Object.entries(responses)) {
+          content += `${question}\n${"-".repeat(40)}\n${answer}\n\n`;
+        }
+      }
+
+      if (appResult.budgetTable && appResult.budgetTable.length > 0) {
+        content += `\nBUDGET\n${"-".repeat(40)}\n`;
+        for (const item of appResult.budgetTable) {
+          content += `${item.lineItem}: $${item.amount.toLocaleString()}\n`;
+        }
+        content += `Total: $${appResult.budgetTable.reduce((s, i) => s + i.amount, 0).toLocaleString()}\n`;
+      }
+
+      res.setHeader("Content-Type", "text/plain");
+      res.setHeader("Content-Disposition", `attachment; filename="application-${appResult.id}.txt"`);
+      res.send(content);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/dashboard/stats", async (_req, res) => {
+    try {
+      const stats = await storage.getDashboardStats();
+      res.json(stats);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
 
   return httpServer;
 }

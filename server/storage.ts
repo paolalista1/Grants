@@ -1,38 +1,159 @@
-import { type User, type InsertUser } from "@shared/schema";
-import { randomUUID } from "crypto";
-
-// modify the interface with any CRUD methods
-// you might need
+import { db } from "./db";
+import {
+  nonprofits, grants, documents, applications,
+  type Nonprofit, type InsertNonprofit,
+  type Grant, type InsertGrant,
+  type Document, type InsertDocument,
+  type Application, type InsertApplication,
+} from "@shared/schema";
+import { eq, desc, gte, sql, and } from "drizzle-orm";
 
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  getNonprofit(): Promise<Nonprofit | undefined>;
+  createNonprofit(data: InsertNonprofit): Promise<Nonprofit>;
+  updateNonprofit(id: number, data: Partial<InsertNonprofit>): Promise<Nonprofit>;
+
+  getGrants(): Promise<Grant[]>;
+  getGrant(id: number): Promise<Grant | undefined>;
+  createGrant(data: InsertGrant): Promise<Grant>;
+  updateGrant(id: number, data: Partial<InsertGrant>): Promise<Grant>;
+  deleteGrant(id: number): Promise<void>;
+
+  getDocuments(): Promise<Document[]>;
+  getDocument(id: number): Promise<Document | undefined>;
+  createDocument(data: InsertDocument): Promise<Document>;
+  deleteDocument(id: number): Promise<void>;
+
+  getApplications(): Promise<(Application & { grant?: Grant })[]>;
+  getApplication(id: number): Promise<(Application & { grant?: Grant }) | undefined>;
+  createApplication(data: InsertApplication): Promise<Application>;
+  updateApplication(id: number, data: Partial<InsertApplication>): Promise<Application>;
+
+  getDashboardStats(): Promise<{
+    newGrantsThisWeek: number;
+    perfectMatches: number;
+    applicationsInProgress: number;
+    submitted: number;
+    totalAwarded: number;
+    totalRequested: number;
+  }>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User>;
-
-  constructor() {
-    this.users = new Map();
+export class DatabaseStorage implements IStorage {
+  async getNonprofit(): Promise<Nonprofit | undefined> {
+    const [result] = await db.select().from(nonprofits).limit(1);
+    return result;
   }
 
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+  async createNonprofit(data: InsertNonprofit): Promise<Nonprofit> {
+    const [result] = await db.insert(nonprofits).values({ ...data, profileComplete: true }).returning();
+    return result;
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
+  async updateNonprofit(id: number, data: Partial<InsertNonprofit>): Promise<Nonprofit> {
+    const [result] = await db.update(nonprofits).set({ ...data, profileComplete: true }).where(eq(nonprofits.id, id)).returning();
+    return result;
+  }
+
+  async getGrants(): Promise<Grant[]> {
+    return db.select().from(grants).orderBy(desc(grants.matchScore));
+  }
+
+  async getGrant(id: number): Promise<Grant | undefined> {
+    const [result] = await db.select().from(grants).where(eq(grants.id, id));
+    return result;
+  }
+
+  async createGrant(data: InsertGrant): Promise<Grant> {
+    const [result] = await db.insert(grants).values(data).returning();
+    return result;
+  }
+
+  async updateGrant(id: number, data: Partial<InsertGrant>): Promise<Grant> {
+    const [result] = await db.update(grants).set(data).where(eq(grants.id, id)).returning();
+    return result;
+  }
+
+  async deleteGrant(id: number): Promise<void> {
+    await db.delete(grants).where(eq(grants.id, id));
+  }
+
+  async getDocuments(): Promise<Document[]> {
+    return db.select().from(documents).orderBy(desc(documents.uploadedAt));
+  }
+
+  async getDocument(id: number): Promise<Document | undefined> {
+    const [result] = await db.select().from(documents).where(eq(documents.id, id));
+    return result;
+  }
+
+  async createDocument(data: InsertDocument): Promise<Document> {
+    const [result] = await db.insert(documents).values(data).returning();
+    return result;
+  }
+
+  async deleteDocument(id: number): Promise<void> {
+    await db.delete(documents).where(eq(documents.id, id));
+  }
+
+  async getApplications(): Promise<(Application & { grant?: Grant })[]> {
+    const apps = await db.select().from(applications).orderBy(desc(applications.createdAt));
+    const result: (Application & { grant?: Grant })[] = [];
+    for (const app of apps) {
+      const [grant] = await db.select().from(grants).where(eq(grants.id, app.grantId));
+      result.push({ ...app, grant });
+    }
+    return result;
+  }
+
+  async getApplication(id: number): Promise<(Application & { grant?: Grant }) | undefined> {
+    const [app] = await db.select().from(applications).where(eq(applications.id, id));
+    if (!app) return undefined;
+    const [grant] = await db.select().from(grants).where(eq(grants.id, app.grantId));
+    return { ...app, grant };
+  }
+
+  async createApplication(data: InsertApplication): Promise<Application> {
+    const [result] = await db.insert(applications).values(data).returning();
+    return result;
+  }
+
+  async updateApplication(id: number, data: Partial<InsertApplication>): Promise<Application> {
+    const [result] = await db.update(applications).set(data).where(eq(applications.id, id)).returning();
+    return result;
+  }
+
+  async getDashboardStats() {
+    const oneWeekAgo = new Date();
+    oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+
+    const allGrants = await db.select().from(grants);
+    const allApps = await db.select().from(applications);
+
+    const newGrantsThisWeek = allGrants.filter(
+      (g) => new Date(g.discoveredDate) >= oneWeekAgo
+    ).length;
+
+    const perfectMatches = allGrants.filter(
+      (g) => g.matchScore !== null && g.matchScore >= 90
+    ).length;
+
+    const applicationsInProgress = allApps.filter(
+      (a) => a.status === "drafting" || a.status === "ready"
+    ).length;
+
+    const submitted = allApps.filter((a) => a.status === "submitted").length;
+
+    const totalAwarded = allApps
+      .filter((a) => a.outcome === "awarded")
+      .reduce((sum, a) => sum + (a.recommendedAmount || 0), 0);
+
+    const totalRequested = allApps.reduce(
+      (sum, a) => sum + (a.recommendedAmount || 0), 0
     );
-  }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
-    return user;
+    return { newGrantsThisWeek, perfectMatches, applicationsInProgress, submitted, totalAwarded, totalRequested };
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
