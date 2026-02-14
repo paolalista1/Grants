@@ -97,7 +97,7 @@ function GrantCard({
               )}
               {grant.source && grant.source !== "manual" && (
                 <Badge variant="secondary" className="text-[10px]">
-                  {grant.source === "grants.gov" ? "Grants.gov" : grant.source}
+                  {grant.source === "grants.gov" ? "Grants.gov" : grant.source === "web" ? "Private/Corporate" : grant.source}
                 </Badge>
               )}
             </div>
@@ -172,6 +172,29 @@ export default function Grants() {
         description: topMatches > 0
           ? `Found ${data.newGrants} grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
           : `Found ${data.newGrants} grants. Consider updating your profile to improve match quality.`,
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Discovery Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const discoverPrivateMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/grants/discover-private");
+      return res.json();
+    },
+    onSuccess: (data: DiscoveryResult) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
+      setDiscoveryResult(data);
+      const dist = data.scoreDistribution;
+      const topMatches = dist.perfect + dist.strong + dist.worth;
+      toast({
+        title: "Private Grant Discovery Complete",
+        description: topMatches > 0
+          ? `Found ${data.newGrants} grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
+          : `Found ${data.newGrants} grants from private/corporate sources.`,
       });
     },
     onError: (err: Error) => {
@@ -276,8 +299,21 @@ export default function Grants() {
             </Button>
           )}
           <Button
+            variant="outline"
+            onClick={() => discoverPrivateMutation.mutate()}
+            disabled={discoverPrivateMutation.isPending || discoverMutation.isPending}
+            data-testid="button-discover-private"
+          >
+            {discoverPrivateMutation.isPending ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Search className="w-4 h-4 mr-2" />
+            )}
+            {discoverPrivateMutation.isPending ? "Searching Web..." : "Private Grants"}
+          </Button>
+          <Button
             onClick={() => discoverMutation.mutate()}
-            disabled={discoverMutation.isPending}
+            disabled={discoverMutation.isPending || discoverPrivateMutation.isPending}
             data-testid="button-discover-grants"
           >
             {discoverMutation.isPending ? (
@@ -285,7 +321,7 @@ export default function Grants() {
             ) : (
               <Globe className="w-4 h-4 mr-2" />
             )}
-            {discoverMutation.isPending ? "Searching Grants.gov..." : "Discover Grants"}
+            {discoverMutation.isPending ? "Searching Grants.gov..." : "Federal Grants"}
           </Button>
         </div>
       </div>
@@ -308,7 +344,25 @@ export default function Grants() {
         </Card>
       )}
 
-      {discoveryResult && !discoverMutation.isPending && (
+      {discoverPrivateMutation.isPending && (
+        <Card>
+          <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 animate-spin text-primary" />
+              <div className="flex-1">
+                <p className="text-sm font-medium">
+                  Searching for private & corporate grants...
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  AI is generating search queries, scanning the web for corporate giving programs, foundations, and private funders, then extracting real grant opportunities. This may take a few minutes.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {discoveryResult && !discoverMutation.isPending && !discoverPrivateMutation.isPending && (
         <Card>
           <CardContent className="p-4">
             <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -591,7 +645,7 @@ export default function Grants() {
                   {detailGrant.funderType && <Badge variant="outline">{detailGrant.funderType}</Badge>}
                   {detailGrant.source && detailGrant.source !== "manual" && (
                     <Badge variant="outline" className="text-xs">
-                      {detailGrant.source === "grants.gov" ? "Grants.gov" : detailGrant.source}
+                      {detailGrant.source === "grants.gov" ? "Grants.gov" : detailGrant.source === "web" ? "Private/Corporate" : detailGrant.source}
                     </Badge>
                   )}
                   {detailGrant.opportunityNumber && (
@@ -658,7 +712,7 @@ export default function Grants() {
                 {detailGrant.url && (
                   <Button variant="outline" size="sm" onClick={() => window.open(detailGrant.url!, "_blank")} data-testid="button-open-grant-url">
                     <ExternalLink className="w-3 h-3 mr-1.5" />
-                    {detailGrant.source === "grants.gov" ? "View on Grants.gov" : "View Source"}
+                    {detailGrant.source === "grants.gov" ? "View on Grants.gov" : detailGrant.source === "web" ? "View Grant Page" : "View Source"}
                   </Button>
                 )}
                 <Button

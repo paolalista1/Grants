@@ -25,6 +25,8 @@ import {
   Users,
   BarChart3,
   Search,
+  Lightbulb,
+  Loader2,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
@@ -98,6 +100,8 @@ export default function Profile() {
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [instagramUrl, setInstagramUrl] = useState("");
   const [rescraping, setRescraping] = useState(false);
+  const [suggestedKeywords, setSuggestedKeywords] = useState<Array<{term: string; reason: string; relevance: string}>>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
 
   useEffect(() => {
     if (nonprofit) {
@@ -482,6 +486,96 @@ export default function Profile() {
                 </label>
               ))}
             </div>
+          </div>
+
+          <div className="border-t pt-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-500" />
+                <p className="text-sm font-medium">Suggested Additions</p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loadingSuggestions || !nonprofit}
+                onClick={async () => {
+                  setLoadingSuggestions(true);
+                  try {
+                    const res = await fetch("/api/nonprofit/suggest-keywords", { method: "POST" });
+                    if (!res.ok) throw new Error("Failed to get suggestions");
+                    const data = await res.json();
+                    setSuggestedKeywords(data.suggestions || []);
+                  } catch (err: any) {
+                    toast({ title: "Error", description: err.message, variant: "destructive" });
+                  } finally {
+                    setLoadingSuggestions(false);
+                  }
+                }}
+                data-testid="button-suggest-keywords"
+              >
+                {loadingSuggestions ? (
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                {loadingSuggestions ? "Analyzing..." : "Get AI Suggestions"}
+              </Button>
+            </div>
+            {suggestedKeywords.length === 0 && !loadingSuggestions && (
+              <p className="text-xs text-muted-foreground">
+                AI will analyze your profile and suggest related keywords you might be missing — like adjacent industries, broader funding categories, and grant-specific language.
+              </p>
+            )}
+            {suggestedKeywords.length > 0 && (
+              <div className="space-y-2">
+                {(["high", "medium", "low"] as const).map((level) => {
+                  const items = suggestedKeywords.filter((s) => s.relevance === level && !form.grantMatchingTerms.includes(s.term));
+                  if (items.length === 0) return null;
+                  return (
+                    <div key={level} className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        {level === "high" ? "Highly Relevant" : level === "medium" ? "Related Areas" : "Worth Exploring"}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {items.map((s) => (
+                          <Badge
+                            key={s.term}
+                            variant="outline"
+                            className="gap-1 cursor-pointer hover-elevate"
+                            title={s.reason}
+                            onClick={() => {
+                              setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, s.term] });
+                              setSuggestedKeywords(suggestedKeywords.filter((sk) => sk.term !== s.term));
+                              toast({ title: "Added", description: `"${s.term}" added to your keywords` });
+                            }}
+                            data-testid={`badge-suggestion-${s.term.replace(/\s+/g, "-").toLowerCase()}`}
+                          >
+                            <Plus className="w-3 h-3" />
+                            {s.term}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const remaining = suggestedKeywords.filter((s) => !form.grantMatchingTerms.includes(s.term));
+                    const highAndMedium = remaining.filter((s) => s.relevance === "high" || s.relevance === "medium");
+                    const toAdd = highAndMedium.length > 0 ? highAndMedium : remaining;
+                    setForm({ ...form, grantMatchingTerms: [...form.grantMatchingTerms, ...toAdd.map((s) => s.term)] });
+                    setSuggestedKeywords([]);
+                    toast({ title: "Added All", description: `${toAdd.length} suggested keywords added` });
+                  }}
+                  data-testid="button-add-all-suggestions"
+                >
+                  <Plus className="w-3.5 h-3.5 mr-1.5" />
+                  Add All Relevant
+                </Button>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>

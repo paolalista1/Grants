@@ -964,6 +964,199 @@ function parseGrantsGovDate(dateStr: string): Date | null {
   return isNaN(d.getTime()) ? null : d;
 }
 
+async function searchWebForGrants(query: string, maxResults: number = 10): Promise<Array<{title: string; url: string; snippet: string}>> {
+  try {
+    const encodedQuery = encodeURIComponent(query);
+    const searchUrl = `https://www.google.com/search?q=${encodedQuery}&num=${maxResults}`;
+    const res = await fetch(searchUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    const results: Array<{title: string; url: string; snippet: string}> = [];
+    $("div.g, div[data-sokoban-container]").each((_i, el) => {
+      const linkEl = $(el).find("a").first();
+      const href = linkEl.attr("href") || "";
+      const title = $(el).find("h3").first().text().trim();
+      const snippet = $(el).find(".VwiC3b, .st, span.aCOpRe").first().text().trim();
+      if (href && title && href.startsWith("http") && !href.includes("google.com")) {
+        results.push({ title, url: href, snippet });
+      }
+    });
+    return results.slice(0, maxResults);
+  } catch (err: any) {
+    console.error(`Web search error: ${err.message}`);
+    return [];
+  }
+}
+
+async function scrapeGrantPage(url: string): Promise<{content: string; title: string} | null> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml",
+      },
+      signal: AbortSignal.timeout(15000),
+      redirect: "follow",
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("text/html")) return null;
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    $("script, style, nav, footer, header, iframe, noscript").remove();
+    const title = $("title").text().trim() || $("h1").first().text().trim();
+    const content = $("main, article, .content, #content, .entry-content, body")
+      .first()
+      .text()
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 5000);
+    return { content, title };
+  } catch (err: any) {
+    return null;
+  }
+}
+
+async function generatePrivateGrantQueries(nonprofit: any): Promise<string[]> {
+  try {
+    const profileSummary = [
+      nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+      nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => p.name).join(", ")}` : "",
+      nonprofit.grantMatchingTerms?.length ? `Key areas: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 20).join(", ")}` : "",
+      nonprofit.serviceArea?.length ? `Location: ${nonprofit.serviceArea.join(", ")}` : "",
+    ].filter(Boolean).join("\n");
+
+    const response = await anthropic.messages.create({
+      model: "claude-sonnet-4-5",
+      max_tokens: 1024,
+      messages: [{
+        role: "user",
+        content: `You are a grant researcher. Generate 10-15 Google search queries to find PRIVATE, CORPORATE, and FOUNDATION grant opportunities for this nonprofit. Do NOT search for federal grants.
+
+Focus on:
+1. Corporate giving programs (Pepsi, Walmart, REI, Target, Home Depot, etc.)
+2. Private foundations (community foundations, family foundations)
+3. Industry-specific grant programs related to their work
+4. CSR and corporate social responsibility grants
+5. State-level foundation grants in their service area
+6. National nonprofits that give grants to smaller orgs
+
+Each query should include terms like "grant", "funding", "grant program", "giving program", "nonprofit grant" combined with their focus areas.
+
+Nonprofit Profile:
+${profileSummary}
+
+Return ONLY a JSON array of search query strings. Example:
+["REI cooperative action fund grant", "boating safety nonprofit grant 2025", "youth education corporate grant program Florida"]`
+      }],
+    });
+
+    const text = response.content[0].type === "text" ? response.content[0].text : "";
+    const jsonMatch = text.match(/\[[\s\S]*\]/);
+    if (jsonMatch) {
+      const queries = JSON.parse(jsonMatch[0]);
+      return queries.filter((q: any) => typeof q === "string" && q.length > 3).slice(0, 15);
+    }
+    return [];
+  } catch (err: any) {
+    console.error(`Private grant query generation failed: ${err.message}`);
+    return [];
+  }
+}
+
+async function extractGrantsFromSearchResults(
+  searchResults: Array<{title: string; url: string; snippet: string}>,
+  nonprofit: any
+): Promise<Array<{title: string; funder: string; url: string; description: string; amount: string; deadline: string; matchScore: number; matchRationale: string}>> {
+  const pagesToScrape = searchResults.filter(r => {
+    const url = r.url.toLowerCase();
+    return !url.includes("grants.gov") &&
+      !url.includes("youtube.com") &&
+      !url.includes("facebook.com") &&
+      !url.includes("twitter.com") &&
+      !url.includes("linkedin.com") &&
+      !url.includes("wikipedia.org") &&
+      !url.includes("reddit.com");
+  }).slice(0, 20);
+
+  const scrapedPages: Array<{url: string; title: string; content: string; searchTitle: string; searchSnippet: string}> = [];
+  for (const result of pagesToScrape) {
+    const page = await scrapeGrantPage(result.url);
+    if (page && page.content.length > 100) {
+      scrapedPages.push({
+        url: result.url,
+        title: page.title || result.title,
+        content: page.content.slice(0, 3000),
+        searchTitle: result.title,
+        searchSnippet: result.snippet,
+      });
+    }
+  }
+
+  if (scrapedPages.length === 0) return [];
+
+  const profileSummary = [
+    nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+    nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => p.name).join(", ")}` : "",
+    nonprofit.grantMatchingTerms?.length ? `Focus: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 15).join(", ")}` : "",
+  ].filter(Boolean).join("\n");
+
+  try {
+    const response = await anthropic.messages.create({
+      model: "claude-sonnet-4-5",
+      max_tokens: 4096,
+      messages: [{
+        role: "user",
+        content: `You are a nonprofit grant expert. Analyze these web pages and extract any REAL grant/funding opportunities that are relevant to this nonprofit. Only include ACTUAL grant programs with real details — do not invent or hallucinate grants.
+
+NONPROFIT PROFILE:
+${profileSummary}
+
+WEB PAGES SCRAPED:
+${scrapedPages.map((p, i) => `--- PAGE ${i + 1} ---\nURL: ${p.url}\nTitle: ${p.title}\nSearch Result: ${p.searchTitle} - ${p.searchSnippet}\nContent: ${p.content}`).join("\n\n")}
+
+For each REAL grant opportunity you find, extract:
+- title: The name of the grant program
+- funder: Who provides the grant (company, foundation, etc.)
+- url: The URL where it was found
+- description: Brief description of what the grant funds (use info from the page, don't make things up)
+- amount: Grant amount if mentioned (or "Not specified")
+- deadline: Application deadline if mentioned (or "Not specified")
+- matchScore: 0-100 score of how relevant this grant is to the nonprofit
+- matchRationale: 1-2 sentences explaining why this is or isn't a good match
+
+IMPORTANT:
+- Only extract grants that ACTUALLY exist on the scraped pages
+- Do NOT invent grant programs
+- If a page is just an article about grants or a list of tips, skip it
+- Be strict: only real, active grant/funding opportunities
+- If no real grants are found, return an empty array
+
+Return ONLY a JSON array: [{"title": "...", "funder": "...", "url": "...", "description": "...", "amount": "...", "deadline": "...", "matchScore": 0, "matchRationale": "..."}, ...]`
+      }],
+    });
+
+    const text = response.content[0].type === "text" ? response.content[0].text : "";
+    const jsonMatch = text.match(/\[[\s\S]*\]/);
+    if (jsonMatch) {
+      const grants = JSON.parse(jsonMatch[0]);
+      return grants.filter((g: any) => g.title && g.funder && g.url);
+    }
+    return [];
+  } catch (err: any) {
+    console.error(`Private grant extraction failed: ${err.message}`);
+    return [];
+  }
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -1010,6 +1203,67 @@ export async function registerRoutes(
       await storage.deleteNonprofit(parseInt(req.params.id));
       res.status(204).send();
     } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/nonprofit/suggest-keywords", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) return res.status(404).json({ message: "No nonprofit profile found" });
+
+      const existingTerms = nonprofit.grantMatchingTerms || [];
+      const profileContext = [
+        nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+        nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => `${p.name}: ${p.description}`).join("; ")}` : "",
+        existingTerms.length ? `Existing keywords: ${existingTerms.join(", ")}` : "",
+        nonprofit.serviceArea?.length ? `Service area: ${nonprofit.serviceArea.join(", ")}` : "",
+        (nonprofit as any).narrativeBlocks ? `Narrative context: ${JSON.stringify((nonprofit as any).narrativeBlocks).slice(0, 2000)}` : "",
+      ].filter(Boolean).join("\n\n");
+
+      const response = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 2048,
+        messages: [{
+          role: "user",
+          content: `You are a grant research expert. Analyze this nonprofit's profile and suggest 15-25 NEW keywords/terms that are NOT already in their existing keywords list but would help them discover more grant opportunities.
+
+Think about:
+1. RELATED INDUSTRIES: If they work with boats, suggest "marina", "yacht club", "marine industry", "watercraft", "Coast Guard", etc.
+2. ADJACENT CAUSE AREAS: If they do youth education, suggest "after-school programs", "mentorship", "STEM education", "youth development", etc.
+3. CORPORATE GRANT CATEGORIES: Terms that corporate funders use like "community investment", "CSR", "corporate giving", "community development"
+4. FOUNDATION CATEGORIES: Terms foundations use like "capacity building", "program evaluation", "general operating support"
+5. BROADER FUNDING TERMS: "public safety", "accident prevention", "environmental education", "civic engagement"
+6. POPULATION-SPECIFIC TERMS: "underserved communities", "at-risk youth", "families", "K-12 students"
+7. GRANT-SPECIFIC LANGUAGE: Terms commonly used in grant listings that match their work
+
+IMPORTANT: Do NOT suggest terms that are already in their existing keywords list. Each suggestion should be genuinely new and useful.
+
+For each suggestion, provide:
+- The keyword/term
+- A brief reason why it could help find grants (one sentence)
+- A relevance level: "high" (directly related to their core work), "medium" (adjacent/related area), or "low" (broader category worth exploring)
+
+NONPROFIT PROFILE:
+${profileContext}
+
+Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "high|medium|low"}, ...]`
+        }],
+      });
+
+      const text = response.content[0].type === "text" ? response.content[0].text : "";
+      const jsonMatch = text.match(/\[[\s\S]*\]/);
+      if (jsonMatch) {
+        const suggestions = JSON.parse(jsonMatch[0]);
+        const filtered = suggestions
+          .filter((s: any) => s.term && s.reason && !existingTerms.some((t: string) => t.toLowerCase() === s.term.toLowerCase()))
+          .slice(0, 25);
+        res.json({ suggestions: filtered });
+      } else {
+        res.status(500).json({ message: "Failed to generate suggestions" });
+      }
+    } catch (e: any) {
+      console.error("Suggest keywords error:", e.message);
       res.status(500).json({ message: e.message });
     }
   });
@@ -1232,6 +1486,125 @@ export async function registerRoutes(
       });
     } catch (e: any) {
       console.error("Grant discovery error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grants/discover-private", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) {
+        return res.status(400).json({ message: "Please set up your nonprofit profile first" });
+      }
+
+      console.log("Private Discovery Step 1: Generating search queries...");
+      const searchQueries = await generatePrivateGrantQueries(nonprofit);
+      if (searchQueries.length === 0) {
+        return res.json({ message: "Could not generate search queries", newGrants: 0, searchQueries: [], scoreDistribution: { perfect: 0, strong: 0, worth: 0, longshot: 0 } });
+      }
+      console.log(`Generated ${searchQueries.length} private grant search queries:`, searchQueries);
+
+      console.log("Private Discovery Step 2: Searching the web...");
+      const allSearchResults: Array<{title: string; url: string; snippet: string}> = [];
+      const seenUrls = new Set<string>();
+      for (const query of searchQueries) {
+        const results = await searchWebForGrants(query, 8);
+        for (const r of results) {
+          const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
+          if (!seenUrls.has(normalizedUrl)) {
+            seenUrls.add(normalizedUrl);
+            allSearchResults.push(r);
+          }
+        }
+      }
+      console.log(`Found ${allSearchResults.length} unique web pages to analyze`);
+
+      console.log("Private Discovery Step 3: Scraping and extracting grants with AI...");
+      const batchSize = 15;
+      const allExtracted: Array<{title: string; funder: string; url: string; description: string; amount: string; deadline: string; matchScore: number; matchRationale: string}> = [];
+      for (let i = 0; i < allSearchResults.length; i += batchSize) {
+        const batch = allSearchResults.slice(i, i + batchSize);
+        const extracted = await extractGrantsFromSearchResults(batch, nonprofit);
+        allExtracted.push(...extracted);
+      }
+      console.log(`AI extracted ${allExtracted.length} private grant opportunities`);
+
+      let newCount = 0;
+      const savedGrants: any[] = [];
+      const seenTitles = new Set<string>();
+
+      for (const grant of allExtracted) {
+        const titleKey = grant.title.toLowerCase().trim();
+        if (seenTitles.has(titleKey)) continue;
+        seenTitles.add(titleKey);
+
+        const existingGrants = await storage.getGrants();
+        const alreadyExists = existingGrants.some(
+          (g: any) => g.url === grant.url || g.title.toLowerCase() === titleKey
+        );
+        if (alreadyExists) continue;
+
+        const amountMatch = grant.amount?.match(/\$?([\d,]+)/);
+        const amountMax = amountMatch ? parseInt(amountMatch[1].replace(/,/g, "")) : null;
+
+        let deadlineDate: Date | null = null;
+        if (grant.deadline && grant.deadline !== "Not specified") {
+          const d = new Date(grant.deadline);
+          if (!isNaN(d.getTime())) deadlineDate = d;
+        }
+
+        let matchCategory: string;
+        const score = Math.max(0, Math.min(100, grant.matchScore));
+        if (score >= 85) matchCategory = "perfect";
+        else if (score >= 70) matchCategory = "strong";
+        else if (score >= 50) matchCategory = "worth";
+        else matchCategory = "longshot";
+
+        const saved = await storage.createGrant({
+          title: grant.title,
+          funder: grant.funder,
+          amountMin: null,
+          amountMax: amountMax && amountMax > 0 ? amountMax : null,
+          deadline: deadlineDate,
+          url: grant.url,
+          description: grant.description || null,
+          eligibility: null,
+          focusAreas: null,
+          funderType: "Private/Corporate",
+          matchScore: score,
+          matchCategory,
+          matchRationale: grant.matchRationale,
+          source: "web",
+          grantsGovId: null,
+          opportunityNumber: null,
+          agencyCode: null,
+          status: "discovered",
+        });
+
+        savedGrants.push(saved);
+        newCount++;
+      }
+
+      const scoreDist = {
+        perfect: savedGrants.filter((g: any) => g.matchScore >= 85).length,
+        strong: savedGrants.filter((g: any) => g.matchScore >= 70 && g.matchScore < 85).length,
+        worth: savedGrants.filter((g: any) => g.matchScore >= 50 && g.matchScore < 70).length,
+        longshot: savedGrants.filter((g: any) => g.matchScore < 50).length,
+      };
+
+      console.log(`Private discovery complete. Found ${newCount} grants: ${scoreDist.perfect} perfect, ${scoreDist.strong} strong, ${scoreDist.worth} worth, ${scoreDist.longshot} longshot`);
+
+      res.json({
+        message: `Discovered ${newCount} grants from private/corporate sources`,
+        totalSearched: allSearchResults.length,
+        newGrants: newCount,
+        alreadyExisted: 0,
+        searchQueries,
+        scoreDistribution: scoreDist,
+        grants: savedGrants,
+      });
+    } catch (e: any) {
+      console.error("Private grant discovery error:", e);
       res.status(500).json({ message: e.message });
     }
   });

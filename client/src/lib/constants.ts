@@ -22,6 +22,7 @@ export const FUNDER_TYPES = [
   "Foundation",
   "Government",
   "Community",
+  "Private/Corporate",
 ] as const;
 
 export const GRANT_STATUSES = [
