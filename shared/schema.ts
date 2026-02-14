@@ -78,6 +78,11 @@ export const grants = pgTable("grants", {
   funderType: text("funder_type"),
   matchScore: integer("match_score"),
   matchCategory: text("match_category"),
+  matchRationale: text("match_rationale"),
+  source: text("source").default("manual"),
+  grantsGovId: text("grants_gov_id"),
+  opportunityNumber: text("opportunity_number"),
+  agencyCode: text("agency_code"),
   status: text("status").default("discovered"),
   discoveredDate: timestamp("discovered_date").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
