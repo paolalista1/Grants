@@ -19,10 +19,12 @@ import {
   FileText,
   DollarSign,
   Calendar,
-  Building2,
   X,
-  CheckSquare,
   Loader2,
+  Globe,
+  RefreshCw,
+  Sparkles,
+  Info,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import {
@@ -31,7 +33,6 @@ import {
   getMatchCategory,
   getDeadlineUrgency,
   formatAmountRange,
-  formatCurrency,
 } from "@/lib/constants";
 import type { Grant } from "@shared/schema";
 
@@ -94,6 +95,11 @@ function GrantCard({
                   {grant.funderType}
                 </Badge>
               )}
+              {grant.source && grant.source !== "manual" && (
+                <Badge variant="secondary" className="text-[10px]">
+                  {grant.source === "grants.gov" ? "Grants.gov" : grant.source}
+                </Badge>
+              )}
             </div>
 
             {grant.focusAreas && grant.focusAreas.length > 0 && (
@@ -110,6 +116,12 @@ function GrantCard({
                 )}
               </div>
             )}
+
+            {grant.matchRationale && (
+              <p className="text-[11px] text-muted-foreground mt-2 line-clamp-2 italic">
+                {grant.matchRationale}
+              </p>
+            )}
           </div>
         </div>
       </CardContent>
@@ -120,7 +132,7 @@ function GrantCard({
 export default function Grants() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
-  const [minScore, setMinScore] = useState([50]);
+  const [minScore, setMinScore] = useState([0]);
   const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
   const [funderType, setFunderType] = useState<string>("all");
   const [deadlineFilter, setDeadlineFilter] = useState<string>("all");
@@ -132,6 +144,42 @@ export default function Grants() {
 
   const { data: grants, isLoading } = useQuery<Grant[]>({
     queryKey: ["/api/grants"],
+  });
+
+  const discoverMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/grants/discover");
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
+      toast({
+        title: "Grant Discovery Complete",
+        description: `Found ${data.newGrants} new grants from Grants.gov (${data.totalSearched} searched, ${data.alreadyExisted} already existed)`,
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Discovery Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const rescoreMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/grants/rescore");
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
+      toast({
+        title: "Scores Updated",
+        description: `Re-scored ${data.updated} grants against your current profile`,
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Re-score Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const generateMutation = useMutation({
@@ -181,21 +229,69 @@ export default function Grants() {
             {filtered.length} grant{filtered.length !== 1 ? "s" : ""} found
           </p>
         </div>
-        {selectedGrants.size > 0 && (
+        <div className="flex items-center gap-2 flex-wrap">
+          {selectedGrants.size > 0 && (
+            <Button
+              onClick={() => generateMutation.mutate(Array.from(selectedGrants))}
+              disabled={generatingApps}
+              data-testid="button-generate-apps"
+            >
+              {generatingApps ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <FileText className="w-4 h-4 mr-2" />
+              )}
+              Generate {selectedGrants.size} Application{selectedGrants.size > 1 ? "s" : ""}
+            </Button>
+          )}
+          {grants && grants.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => rescoreMutation.mutate()}
+              disabled={rescoreMutation.isPending}
+              data-testid="button-rescore"
+            >
+              {rescoreMutation.isPending ? (
+                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+              )}
+              Re-score
+            </Button>
+          )}
           <Button
-            onClick={() => generateMutation.mutate(Array.from(selectedGrants))}
-            disabled={generatingApps}
-            data-testid="button-generate-apps"
+            onClick={() => discoverMutation.mutate()}
+            disabled={discoverMutation.isPending}
+            data-testid="button-discover-grants"
           >
-            {generatingApps ? (
+            {discoverMutation.isPending ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
             ) : (
-              <FileText className="w-4 h-4 mr-2" />
+              <Globe className="w-4 h-4 mr-2" />
             )}
-            Generate {selectedGrants.size} Application{selectedGrants.size > 1 ? "s" : ""}
+            {discoverMutation.isPending ? "Searching Grants.gov..." : "Discover Grants"}
           </Button>
-        )}
+        </div>
       </div>
+
+      {discoverMutation.isPending && (
+        <Card>
+          <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 animate-spin text-primary" />
+              <div className="flex-1">
+                <p className="text-sm font-medium">
+                  Searching Grants.gov for opportunities matching your profile...
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  This searches using your grant-matching terms and mission keywords to find real federal grants. This may take a minute.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {generatingApps && (
         <Card>
@@ -232,7 +328,7 @@ export default function Grants() {
         >
           <Filter className="w-3 h-3 mr-1.5" />
           Filters
-          {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 50) && (
+          {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
             <Badge variant="secondary" className="ml-1.5 text-[10px]">
               Active
             </Badge>
@@ -312,13 +408,13 @@ export default function Grants() {
                 </ScrollArea>
               </div>
             </div>
-            {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 50) && (
+            {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
               <Button
                 variant="ghost"
                 size="sm"
                 className="mt-3"
                 onClick={() => {
-                  setMinScore([50]);
+                  setMinScore([0]);
                   setSelectedAreas([]);
                   setFunderType("all");
                   setDeadlineFilter("all");
@@ -370,17 +466,42 @@ export default function Grants() {
       ) : (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <Search className="w-10 h-10 text-muted-foreground mb-3" />
-            <p className="text-sm font-medium">No grants match your filters</p>
-            <p className="text-xs text-muted-foreground mt-1">
-              Try adjusting your search criteria
-            </p>
+            {grants && grants.length === 0 ? (
+              <>
+                <Globe className="w-10 h-10 text-muted-foreground mb-3" />
+                <p className="text-sm font-medium">No grants discovered yet</p>
+                <p className="text-xs text-muted-foreground mt-1 max-w-sm">
+                  Click "Discover Grants" to search Grants.gov for real federal grants that match your nonprofit's profile
+                </p>
+                <Button
+                  className="mt-4"
+                  onClick={() => discoverMutation.mutate()}
+                  disabled={discoverMutation.isPending}
+                  data-testid="button-discover-empty"
+                >
+                  {discoverMutation.isPending ? (
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  ) : (
+                    <Globe className="w-4 h-4 mr-2" />
+                  )}
+                  Discover Grants
+                </Button>
+              </>
+            ) : (
+              <>
+                <Search className="w-10 h-10 text-muted-foreground mb-3" />
+                <p className="text-sm font-medium">No grants match your filters</p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Try adjusting your search criteria
+                </p>
+              </>
+            )}
           </CardContent>
         </Card>
       )}
 
       <Dialog open={!!detailGrant} onOpenChange={() => setDetailGrant(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           {detailGrant && (
             <>
               <DialogHeader>
@@ -396,7 +517,29 @@ export default function Grants() {
                     </Badge>
                   )}
                   {detailGrant.funderType && <Badge variant="outline">{detailGrant.funderType}</Badge>}
+                  {detailGrant.source && detailGrant.source !== "manual" && (
+                    <Badge variant="outline" className="text-xs">
+                      {detailGrant.source === "grants.gov" ? "Grants.gov" : detailGrant.source}
+                    </Badge>
+                  )}
+                  {detailGrant.opportunityNumber && (
+                    <span className="text-xs text-muted-foreground">
+                      #{detailGrant.opportunityNumber}
+                    </span>
+                  )}
                 </div>
+
+                {detailGrant.matchRationale && (
+                  <div className="border rounded-md p-3 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                      <p className="text-xs font-medium">Why This Matched</p>
+                    </div>
+                    <p className="text-sm text-muted-foreground leading-relaxed" data-testid="text-match-rationale">
+                      {detailGrant.matchRationale}
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="flex items-center gap-2">
@@ -443,7 +586,7 @@ export default function Grants() {
                 {detailGrant.url && (
                   <Button variant="outline" size="sm" onClick={() => window.open(detailGrant.url!, "_blank")} data-testid="button-open-grant-url">
                     <ExternalLink className="w-3 h-3 mr-1.5" />
-                    View Source
+                    {detailGrant.source === "grants.gov" ? "View on Grants.gov" : "View Source"}
                   </Button>
                 )}
                 <Button

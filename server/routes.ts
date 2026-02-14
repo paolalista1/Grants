@@ -484,6 +484,277 @@ async function scrapeInstagram(urlOrHandle: string): Promise<{ text: string; dat
   return { text: textParts.join("\n"), data: igData };
 }
 
+const GRANTS_GOV_SEARCH_URL = "https://api.grants.gov/v1/api/search2";
+const GRANTS_GOV_DETAIL_URL = "https://api.grants.gov/v1/api/fetchOpportunity";
+
+const FUNDING_CATEGORY_MAP: Record<string, string> = {
+  "AG": "Agriculture", "AR": "Arts", "BC": "Business and Commerce",
+  "CD": "Community Development", "CP": "Consumer Protection",
+  "DPR": "Disaster Prevention and Relief", "ED": "Education",
+  "ELT": "Employment, Labor and Training", "EN": "Energy",
+  "ENV": "Environment", "FN": "Food and Nutrition",
+  "HL": "Health", "HO": "Housing", "HU": "Humanities",
+  "IS": "Information and Statistics", "ISS": "Income Security and Social Services",
+  "LJL": "Law, Justice and Legal Services", "NR": "Natural Resources",
+  "O": "Other", "RA": "Recovery Act", "RD": "Regional Development",
+  "ST": "Science and Technology", "T": "Transportation",
+};
+
+const ELIGIBILITY_MAP: Record<string, string> = {
+  "00": "State governments", "01": "County governments",
+  "02": "City or township governments", "04": "Special district governments",
+  "05": "Independent school districts", "06": "Public and State controlled institutions of higher education",
+  "07": "Native American tribal governments",
+  "08": "Public housing authorities",
+  "11": "Native American tribal organizations",
+  "12": "Nonprofits having a 501(c)(3) status",
+  "13": "Nonprofits without 501(c)(3) status",
+  "20": "Private institutions of higher education",
+  "21": "Individuals", "22": "For-profit organizations",
+  "23": "Small businesses", "25": "Others",
+  "99": "Unrestricted",
+};
+
+interface GrantsGovSearchHit {
+  id: string;
+  number: string;
+  title: string;
+  agencyCode: string;
+  agencyName?: string;
+  openDate: string;
+  closeDate: string;
+  oppStatus: string;
+  docType: string;
+  alnList?: string[];
+}
+
+interface GrantsGovOpportunityDetail {
+  id: string;
+  title: string;
+  number: string;
+  agencyCode: string;
+  agencyName?: string;
+  openDate?: string;
+  closeDate?: string;
+  description?: string;
+  eligibility?: string;
+  awardCeiling?: number;
+  awardFloor?: number;
+  estimatedFunding?: number;
+  expectedAwards?: number;
+  fundingCategories?: string[];
+  costSharing?: boolean;
+  status?: string;
+}
+
+async function searchGrantsGov(keyword: string, rows: number = 25): Promise<GrantsGovSearchHit[]> {
+  try {
+    const res = await fetch(GRANTS_GOV_SEARCH_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        keyword,
+        oppStatuses: "posted|forecasted",
+        rows,
+        eligibilities: "12",
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      console.error(`Grants.gov search failed: ${res.status}`);
+      return [];
+    }
+    const json = await res.json();
+    return json?.data?.oppHits || [];
+  } catch (err: any) {
+    console.error(`Grants.gov search error: ${err.message}`);
+    return [];
+  }
+}
+
+async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportunityDetail | null> {
+  try {
+    const res = await fetch(GRANTS_GOV_DETAIL_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ opportunityId }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const opp = json?.data?.opportunityDetails || json?.data?.opportunity || json?.data;
+    if (!opp) return null;
+
+    const synopsis = opp.synopsis || {};
+    const forecast = opp.forecast || {};
+
+    return {
+      id: opportunityId,
+      title: opp.opportunityTitle || opp.title || "",
+      number: opp.opportunityNumber || opp.number || "",
+      agencyCode: opp.agencyCode || "",
+      agencyName: opp.agencyName || opp.owningAgencyName || "",
+      openDate: synopsis.postDate || opp.openDate || "",
+      closeDate: synopsis.responseDate || synopsis.closeDate || opp.closeDate || forecast.estimatedPostDate || "",
+      description: synopsis.synopsisDesc || opp.description || "",
+      eligibility: synopsis.applicantEligibilityDesc || synopsis.applicantTypes?.map((t: any) => ELIGIBILITY_MAP[t] || t).join(", ") || "",
+      awardCeiling: synopsis.awardCeiling ?? null,
+      awardFloor: synopsis.awardFloor ?? null,
+      estimatedFunding: synopsis.estimatedFunding ?? null,
+      expectedAwards: synopsis.expectedNumberAwards ?? null,
+      fundingCategories: synopsis.fundingActivityCategories || opp.fundingCategories || [],
+      costSharing: synopsis.costSharing ?? false,
+      status: opp.oppStatus || opp.opportunityStatus || "",
+    };
+  } catch (err: any) {
+    console.error(`Grants.gov detail fetch error for ${opportunityId}: ${err.message}`);
+    return null;
+  }
+}
+
+function computeMatchScore(
+  grant: { title: string; description?: string | null; eligibility?: string | null; focusAreas?: string[] | null; amountMin?: number | null; amountMax?: number | null },
+  nonprofit: { mission?: string | null; grantMatchingTerms?: string[] | null; serviceArea?: string[] | null; preferredGrantMin?: number | null; preferredGrantMax?: number | null; excludeKeywords?: string[] | null; programs?: any; annualBudget?: number | null }
+): { score: number; rationale: string; category: string } {
+  const reasons: string[] = [];
+  let totalPoints = 0;
+  let maxPoints = 0;
+
+  const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
+  const grantFocusLower = (grant.focusAreas || []).map(a => a.toLowerCase());
+
+  const terms = (nonprofit.grantMatchingTerms || []).map(t => t.toLowerCase());
+  if (terms.length > 0) {
+    maxPoints += 40;
+    let matchedTerms = 0;
+    const matched: string[] = [];
+    for (const term of terms) {
+      if (grantText.includes(term) || grantFocusLower.some(a => a.includes(term) || term.includes(a))) {
+        matchedTerms++;
+        if (matched.length < 8) matched.push(term);
+      }
+    }
+    const termScore = Math.min(40, Math.round((matchedTerms / Math.min(terms.length, 20)) * 40));
+    totalPoints += termScore;
+    if (matchedTerms > 0) {
+      reasons.push(`${matchedTerms} matching term${matchedTerms > 1 ? "s" : ""}: ${matched.join(", ")}${matchedTerms > 8 ? ` (+${matchedTerms - 8} more)` : ""}`);
+    } else {
+      reasons.push("No direct keyword matches with your grant-matching terms");
+    }
+  }
+
+  if (nonprofit.mission) {
+    maxPoints += 25;
+    const missionWords = nonprofit.mission.toLowerCase().split(/\s+/).filter(w => w.length > 3);
+    const uniqueMissionWords = [...new Set(missionWords)];
+    let missionOverlap = 0;
+    for (const word of uniqueMissionWords) {
+      if (grantText.includes(word)) missionOverlap++;
+    }
+    const missionScore = uniqueMissionWords.length > 0
+      ? Math.min(25, Math.round((missionOverlap / Math.min(uniqueMissionWords.length, 15)) * 25))
+      : 0;
+    totalPoints += missionScore;
+    if (missionScore >= 15) {
+      reasons.push("Strong mission alignment");
+    } else if (missionScore >= 8) {
+      reasons.push("Moderate mission alignment");
+    } else {
+      reasons.push("Weak mission alignment");
+    }
+  }
+
+  if (nonprofit.programs && Array.isArray(nonprofit.programs) && nonprofit.programs.length > 0) {
+    maxPoints += 15;
+    let programMatch = 0;
+    const matchedPrograms: string[] = [];
+    for (const prog of nonprofit.programs) {
+      const progName = (prog.name || "").toLowerCase();
+      const progDesc = (prog.description || "").toLowerCase();
+      if (progName && (grantText.includes(progName) || progName.split(/\s+/).some((w: string) => w.length > 3 && grantText.includes(w)))) {
+        programMatch++;
+        matchedPrograms.push(prog.name);
+      } else if (progDesc) {
+        const progWords = progDesc.split(/\s+/).filter((w: string) => w.length > 4);
+        const overlap = progWords.filter((w: string) => grantText.includes(w)).length;
+        if (overlap >= 3) { programMatch++; matchedPrograms.push(prog.name); }
+      }
+    }
+    const progScore = Math.min(15, Math.round((programMatch / nonprofit.programs.length) * 15));
+    totalPoints += progScore;
+    if (matchedPrograms.length > 0) {
+      reasons.push(`Programs align: ${matchedPrograms.slice(0, 3).join(", ")}`);
+    }
+  }
+
+  if (nonprofit.preferredGrantMin || nonprofit.preferredGrantMax) {
+    maxPoints += 10;
+    const gMin = grant.amountMin || 0;
+    const gMax = grant.amountMax || gMin;
+    const pMin = nonprofit.preferredGrantMin || 0;
+    const pMax = nonprofit.preferredGrantMax || pMin * 3;
+    if (gMax > 0) {
+      const overlaps = gMin <= pMax && gMax >= pMin;
+      if (overlaps) {
+        totalPoints += 10;
+        reasons.push("Grant amount fits your preferred range");
+      } else if (gMin > pMax) {
+        totalPoints += 2;
+        reasons.push("Grant amount exceeds your preferred range");
+      } else {
+        totalPoints += 3;
+        reasons.push("Grant amount below your preferred range");
+      }
+    }
+  }
+
+  if (nonprofit.serviceArea && nonprofit.serviceArea.length > 0) {
+    maxPoints += 10;
+    const serviceAreasLower = nonprofit.serviceArea.map(a => a.toLowerCase());
+    const areaMatch = serviceAreasLower.some(area =>
+      grantText.includes(area) || area === "national" || area === "nationwide"
+    );
+    if (areaMatch || grantText.includes("national") || grantText.includes("nationwide") || !grantText.match(/\b(state|county|city|region|local)\b/)) {
+      totalPoints += 10;
+      reasons.push("Service area compatible");
+    } else {
+      totalPoints += 3;
+      reasons.push("May have geographic restrictions");
+    }
+  }
+
+  if (nonprofit.excludeKeywords && nonprofit.excludeKeywords.length > 0) {
+    const excludeLower = nonprofit.excludeKeywords.map(k => k.toLowerCase());
+    const excluded = excludeLower.filter(k => grantText.includes(k));
+    if (excluded.length > 0) {
+      totalPoints = Math.max(0, totalPoints - 20);
+      reasons.push(`Contains excluded terms: ${excluded.join(", ")}`);
+    }
+  }
+
+  const finalMax = Math.max(maxPoints, 1);
+  const rawScore = Math.round((totalPoints / finalMax) * 100);
+  const score = Math.max(0, Math.min(100, rawScore));
+
+  let category: string;
+  if (score >= 85) category = "perfect";
+  else if (score >= 70) category = "strong";
+  else if (score >= 50) category = "worth";
+  else category = "longshot";
+
+  return { score, rationale: reasons.join(". ") + ".", category };
+}
+
+function parseGrantsGovDate(dateStr: string): Date | null {
+  if (!dateStr) return null;
+  const parts = dateStr.split("/");
+  if (parts.length === 3) {
+    return new Date(`${parts[2]}-${parts[0].padStart(2, "0")}-${parts[1].padStart(2, "0")}T23:59:59Z`);
+  }
+  const d = new Date(dateStr);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -583,6 +854,168 @@ export async function registerRoutes(
     try {
       await storage.deleteGrant(parseInt(req.params.id));
       res.status(204).send();
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grants/discover", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) {
+        return res.status(400).json({ message: "Please set up your nonprofit profile first" });
+      }
+
+      const terms = nonprofit.grantMatchingTerms || [];
+      const mission = nonprofit.mission || "";
+      if (terms.length === 0 && !mission) {
+        return res.status(400).json({ message: "Please add grant-matching terms or a mission to your profile first" });
+      }
+
+      const searchQueries: string[] = [];
+      if (terms.length > 0) {
+        for (let i = 0; i < terms.length; i += 3) {
+          const chunk = terms.slice(i, i + 3).join(" ");
+          searchQueries.push(chunk);
+        }
+        if (searchQueries.length > 8) {
+          searchQueries.length = 8;
+        }
+      }
+      if (mission) {
+        const missionKeywords = mission.split(/\s+/)
+          .filter(w => w.length > 4)
+          .slice(0, 6)
+          .join(" ");
+        if (missionKeywords) searchQueries.push(missionKeywords);
+      }
+
+      console.log(`Discovering grants with ${searchQueries.length} search queries...`);
+
+      const allHits: GrantsGovSearchHit[] = [];
+      const seenIds = new Set<string>();
+
+      for (const query of searchQueries) {
+        const hits = await searchGrantsGov(query, 15);
+        for (const hit of hits) {
+          if (!seenIds.has(hit.id)) {
+            seenIds.add(hit.id);
+            allHits.push(hit);
+          }
+        }
+      }
+
+      console.log(`Found ${allHits.length} unique opportunities from Grants.gov`);
+
+      let newCount = 0;
+      let updatedCount = 0;
+      const savedGrants: any[] = [];
+
+      for (const hit of allHits) {
+        const existing = await storage.getGrantByGrantsGovId(hit.id);
+        if (existing) {
+          updatedCount++;
+          continue;
+        }
+
+        let detail: GrantsGovOpportunityDetail | null = null;
+        try {
+          detail = await fetchGrantDetail(hit.id);
+        } catch (err) {
+          console.error(`Failed to fetch details for ${hit.id}`);
+        }
+
+        const title = detail?.title || hit.title;
+        const description = detail?.description || "";
+        const eligibility = detail?.eligibility || "";
+        const amountMin = detail?.awardFloor || null;
+        const amountMax = detail?.awardCeiling || null;
+        const closeDate = parseGrantsGovDate(detail?.closeDate || hit.closeDate);
+        const agencyName = detail?.agencyName || hit.agencyName || hit.agencyCode;
+
+        const focusAreas = (detail?.fundingCategories || [])
+          .map(c => FUNDING_CATEGORY_MAP[c] || c)
+          .filter(Boolean);
+
+        const descClean = description.replace(/<[^>]*>/g, " ").replace(/&[a-z]+;/gi, " ").slice(0, 2000);
+
+        const { score, rationale, category } = computeMatchScore(
+          { title, description: descClean, eligibility, focusAreas, amountMin, amountMax },
+          nonprofit
+        );
+
+        const grantUrl = `https://www.grants.gov/search-results-detail/${hit.id}`;
+
+        const grant = await storage.createGrant({
+          title,
+          funder: agencyName,
+          amountMin,
+          amountMax,
+          deadline: closeDate,
+          url: grantUrl,
+          description: descClean || null,
+          eligibility: eligibility || null,
+          focusAreas: focusAreas.length > 0 ? focusAreas : null,
+          funderType: "Government",
+          matchScore: score,
+          matchCategory: category,
+          matchRationale: rationale,
+          source: "grants.gov",
+          grantsGovId: hit.id,
+          opportunityNumber: hit.number || detail?.number || null,
+          agencyCode: hit.agencyCode || null,
+          status: "discovered",
+        });
+
+        savedGrants.push(grant);
+        newCount++;
+      }
+
+      res.json({
+        message: `Discovered ${newCount} new grants from Grants.gov`,
+        totalSearched: allHits.length,
+        newGrants: newCount,
+        alreadyExisted: updatedCount,
+        grants: savedGrants,
+      });
+    } catch (e: any) {
+      console.error("Grant discovery error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grants/rescore", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) {
+        return res.status(400).json({ message: "Please set up your nonprofit profile first" });
+      }
+
+      const allGrants = await storage.getGrants();
+      let updated = 0;
+
+      for (const grant of allGrants) {
+        const { score, rationale, category } = computeMatchScore(
+          {
+            title: grant.title,
+            description: grant.description,
+            eligibility: grant.eligibility,
+            focusAreas: grant.focusAreas,
+            amountMin: grant.amountMin,
+            amountMax: grant.amountMax,
+          },
+          nonprofit
+        );
+
+        await storage.updateGrant(grant.id, {
+          matchScore: score,
+          matchCategory: category,
+          matchRationale: rationale,
+        });
+        updated++;
+      }
+
+      res.json({ message: `Re-scored ${updated} grants against your current profile`, updated });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

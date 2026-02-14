@@ -16,6 +16,7 @@ export interface IStorage {
 
   getGrants(): Promise<Grant[]>;
   getGrant(id: number): Promise<Grant | undefined>;
+  getGrantByGrantsGovId(grantsGovId: string): Promise<Grant | undefined>;
   createGrant(data: InsertGrant): Promise<Grant>;
   updateGrant(id: number, data: Partial<InsertGrant>): Promise<Grant>;
   deleteGrant(id: number): Promise<void>;
@@ -67,6 +68,11 @@ export class DatabaseStorage implements IStorage {
 
   async getGrant(id: number): Promise<Grant | undefined> {
     const [result] = await db.select().from(grants).where(eq(grants.id, id));
+    return result;
+  }
+
+  async getGrantByGrantsGovId(grantsGovId: string): Promise<Grant | undefined> {
+    const [result] = await db.select().from(grants).where(eq(grants.grantsGovId, grantsGovId));
     return result;
   }
 
