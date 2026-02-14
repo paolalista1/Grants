@@ -129,6 +129,15 @@ function GrantCard({
   );
 }
 
+interface DiscoveryResult {
+  message: string;
+  totalSearched: number;
+  newGrants: number;
+  alreadyExisted: number;
+  searchQueries: string[];
+  scoreDistribution: { perfect: number; strong: number; worth: number; longshot: number };
+}
+
 export default function Grants() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -141,6 +150,7 @@ export default function Grants() {
   const [showFilters, setShowFilters] = useState(false);
   const [generatingApps, setGeneratingApps] = useState(false);
   const [genProgress, setGenProgress] = useState({ current: 0, total: 0 });
+  const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResult | null>(null);
 
   const { data: grants, isLoading } = useQuery<Grant[]>({
     queryKey: ["/api/grants"],
@@ -151,12 +161,17 @@ export default function Grants() {
       const res = await apiRequest("POST", "/api/grants/discover");
       return res.json();
     },
-    onSuccess: (data: any) => {
+    onSuccess: (data: DiscoveryResult) => {
       queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
       queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
+      setDiscoveryResult(data);
+      const dist = data.scoreDistribution;
+      const topMatches = dist.perfect + dist.strong + dist.worth;
       toast({
         title: "Grant Discovery Complete",
-        description: `Found ${data.newGrants} new grants from Grants.gov (${data.totalSearched} searched, ${data.alreadyExisted} already existed)`,
+        description: topMatches > 0
+          ? `Found ${data.newGrants} grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
+          : `Found ${data.newGrants} grants. Consider updating your profile to improve match quality.`,
       });
     },
     onError: (err: Error) => {
@@ -282,11 +297,68 @@ export default function Grants() {
               <Loader2 className="w-5 h-5 animate-spin text-primary" />
               <div className="flex-1">
                 <p className="text-sm font-medium">
-                  Searching Grants.gov for opportunities matching your profile...
+                  Discovering grants matching your profile...
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  This searches using your grant-matching terms and mission keywords to find real federal grants. This may take a minute.
+                  AI is generating targeted search queries, searching Grants.gov, then scoring each result for relevance. This may take a couple of minutes.
                 </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {discoveryResult && !discoverMutation.isPending && (
+        <Card>
+          <CardContent className="p-4">
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-primary" />
+                  <p className="text-sm font-medium" data-testid="text-discovery-results-title">Discovery Results</p>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setDiscoveryResult(null)}
+                    data-testid="button-dismiss-results"
+                  >
+                    <X className="w-3 h-3" />
+                  </Button>
+                </div>
+                <div className="flex items-center gap-3 flex-wrap" data-testid="text-score-distribution">
+                  {discoveryResult.scoreDistribution.perfect > 0 && (
+                    <Badge variant="secondary" className="text-xs" data-testid="badge-perfect-matches">
+                      {discoveryResult.scoreDistribution.perfect} excellent match{discoveryResult.scoreDistribution.perfect !== 1 ? "es" : ""}
+                    </Badge>
+                  )}
+                  {discoveryResult.scoreDistribution.strong > 0 && (
+                    <Badge variant="secondary" className="text-xs" data-testid="badge-strong-matches">
+                      {discoveryResult.scoreDistribution.strong} strong match{discoveryResult.scoreDistribution.strong !== 1 ? "es" : ""}
+                    </Badge>
+                  )}
+                  {discoveryResult.scoreDistribution.worth > 0 && (
+                    <Badge variant="outline" className="text-xs" data-testid="badge-worth-matches">
+                      {discoveryResult.scoreDistribution.worth} worth reviewing
+                    </Badge>
+                  )}
+                  {discoveryResult.scoreDistribution.longshot > 0 && (
+                    <span className="text-xs text-muted-foreground" data-testid="text-longshot-matches">
+                      {discoveryResult.scoreDistribution.longshot} low match
+                    </span>
+                  )}
+                </div>
+                {discoveryResult.searchQueries && discoveryResult.searchQueries.length > 0 && (
+                  <div className="mt-1">
+                    <p className="text-[11px] text-muted-foreground" data-testid="text-search-queries">
+                      Searched: {discoveryResult.searchQueries.join(" | ")}
+                    </p>
+                  </div>
+                )}
+                {discoveryResult.scoreDistribution.perfect + discoveryResult.scoreDistribution.strong + discoveryResult.scoreDistribution.worth === 0 && discoveryResult.newGrants > 0 && (
+                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-no-strong-matches">
+                    No strong matches found. Try updating your profile with more specific focus areas, or adding programs and service area information to improve matching.
+                  </p>
+                )}
               </div>
             </div>
           </CardContent>
