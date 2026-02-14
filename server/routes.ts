@@ -572,6 +572,18 @@ async function searchGrantsGov(keyword: string, rows: number = 25): Promise<Gran
   }
 }
 
+function sanitizeNumber(val: any): number | null {
+  if (val == null) return null;
+  if (typeof val === "number" && !isNaN(val) && val > 0) return val;
+  if (typeof val === "string") {
+    const cleaned = val.replace(/[,$\s]/g, "").trim();
+    if (!cleaned || cleaned.toLowerCase() === "none" || cleaned.toLowerCase() === "n/a") return null;
+    const num = Number(cleaned);
+    if (!isNaN(num) && num > 0) return num;
+  }
+  return null;
+}
+
 async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportunityDetail | null> {
   try {
     const res = await fetch(GRANTS_GOV_DETAIL_URL, {
@@ -598,10 +610,10 @@ async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportu
       closeDate: synopsis.responseDate || synopsis.closeDate || opp.closeDate || forecast.estimatedPostDate || "",
       description: synopsis.synopsisDesc || opp.description || "",
       eligibility: synopsis.applicantEligibilityDesc || synopsis.applicantTypes?.map((t: any) => ELIGIBILITY_MAP[t] || t).join(", ") || "",
-      awardCeiling: synopsis.awardCeiling ?? null,
-      awardFloor: synopsis.awardFloor ?? null,
-      estimatedFunding: synopsis.estimatedFunding ?? null,
-      expectedAwards: synopsis.expectedNumberAwards ?? null,
+      awardCeiling: sanitizeNumber(synopsis.awardCeiling),
+      awardFloor: sanitizeNumber(synopsis.awardFloor),
+      estimatedFunding: sanitizeNumber(synopsis.estimatedFunding),
+      expectedAwards: sanitizeNumber(synopsis.expectedNumberAwards),
       fundingCategories: synopsis.fundingActivityCategories || opp.fundingCategories || [],
       costSharing: synopsis.costSharing ?? false,
       status: opp.oppStatus || opp.opportunityStatus || "",
@@ -621,7 +633,7 @@ function computeMatchScore(
   let maxPoints = 0;
 
   const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
-  const grantFocusLower = (grant.focusAreas || []).map(a => a.toLowerCase());
+  const grantFocusLower = (grant.focusAreas || []).map(a => (typeof a === "string" ? a : String(a)).toLowerCase());
 
   const terms = (nonprofit.grantMatchingTerms || []).map(t => t.toLowerCase());
   if (terms.length > 0) {
@@ -928,13 +940,15 @@ export async function registerRoutes(
         const title = detail?.title || hit.title;
         const description = detail?.description || "";
         const eligibility = detail?.eligibility || "";
-        const amountMin = detail?.awardFloor || null;
-        const amountMax = detail?.awardCeiling || null;
+        const rawMin = detail?.awardFloor;
+        const rawMax = detail?.awardCeiling;
+        const amountMin = rawMin != null && !isNaN(Number(rawMin)) && Number(rawMin) > 0 ? Number(rawMin) : null;
+        const amountMax = rawMax != null && !isNaN(Number(rawMax)) && Number(rawMax) > 0 ? Number(rawMax) : null;
         const closeDate = parseGrantsGovDate(detail?.closeDate || hit.closeDate);
         const agencyName = detail?.agencyName || hit.agencyName || hit.agencyCode;
 
         const focusAreas = (detail?.fundingCategories || [])
-          .map(c => FUNDING_CATEGORY_MAP[c] || c)
+          .map((c: any) => FUNDING_CATEGORY_MAP[c] || (typeof c === "string" ? c : String(c)))
           .filter(Boolean);
 
         const descClean = description.replace(/<[^>]*>/g, " ").replace(/&[a-z]+;/gi, " ").slice(0, 2000);
