@@ -43,6 +43,14 @@ shared/
 - `PATCH /api/nonprofit/:id` - Update profile
 - `GET/POST /api/grants` - List/create grants
 - `GET /api/grants/:id` - Single grant
+- `POST /api/grants/discover` - Federal grant discovery (Grants.gov)
+- `POST /api/grants/discover-private` - Private/corporate grant discovery (30+ curated sources)
+- `POST /api/grants/rescore` - Re-score all grants with multi-factor scoring
+- `GET /api/grants/:id/feedback` - Get feedback for a grant
+- `POST /api/grants/:id/feedback` - Submit feedback (thumbs up/down)
+- `GET /api/grant-sources` - List curated grant sources
+- `POST /api/grant-sources` - Add custom grant source
+- `DELETE /api/grant-sources/:id` - Remove grant source
 - `GET/POST /api/documents` - List/upload documents
 - `POST /api/documents/upload` - File upload (multipart)
 - `POST /api/documents/extract-profile` - AI profile extraction
@@ -69,6 +77,11 @@ shared/
 8. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
 9. **Batch Application Generation** - Select multiple grants, generate applications via Claude
 10. **Application Review** - Edit generated responses, change status, download
+11. **Multi-Source Discovery** - Federal (Grants.gov) + private/corporate from 30+ curated sources including Walmart, Google.org, Ford, Kellogg, MacArthur, REI, Patagonia, EPA, NOAA, BoatUS, and Florida-specific sources
+12. **Multi-Factor Scoring** - 5-component scoring (Mission 40pts, Keywords 20pts, Geography 15pts, Funding Fit 15pts, Success Probability 10pts) with hard exclude filters
+13. **Score Transparency** - Grant detail dialog shows visual score breakdown bars per category with reasons, "Why This Matched" explanation, and matched keywords
+14. **User Feedback** - Thumbs up/down on grant matches stored in grant_feedback table to improve future matching
+15. **Claude Structured Extraction** - AI extracts strict JSON schema from web pages (title, funder, amounts, deadline, focusAreas, geographicScope, statesEligible, eligibility, funderType, grantType, applicationUrl) — never fabricates grants
 
 ## AI Extraction Philosophy
 - EXTRACT, never paraphrase or synthesize

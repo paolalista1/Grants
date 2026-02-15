@@ -669,77 +669,363 @@ function generateFallbackQueries(nonprofit: any): string[] {
   return queries;
 }
 
-async function claudeScoreGrants(
-  grants: Array<{ id: number; title: string; description?: string | null; matchScore: number }>,
-  nonprofit: any
-): Promise<Map<number, { aiScore: number; aiRationale: string }>> {
-  const results = new Map<number, { aiScore: number; aiRationale: string }>();
+const US_STATE_ABBREVIATIONS: Record<string, string> = {
+  "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA",
+  "colorado": "CO", "connecticut": "CT", "delaware": "DE", "florida": "FL", "georgia": "GA",
+  "hawaii": "HI", "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA",
+  "kansas": "KS", "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
+  "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS", "missouri": "MO",
+  "montana": "MT", "nebraska": "NE", "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH",
+  "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC",
+  "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT",
+  "virginia": "VA", "washington": "WA", "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+};
+const ADJACENT_STATES: Record<string, string[]> = {
+  "FL": ["GA", "AL"], "GA": ["FL", "AL", "TN", "NC", "SC"], "AL": ["FL", "GA", "TN", "MS"],
+  "NY": ["NJ", "CT", "MA", "VT", "PA"], "CA": ["OR", "NV", "AZ"], "TX": ["NM", "OK", "AR", "LA"],
+  "PA": ["NY", "NJ", "DE", "MD", "WV", "OH"], "OH": ["PA", "WV", "KY", "IN", "MI"],
+  "IL": ["WI", "IN", "KY", "MO", "IA"], "MI": ["OH", "IN", "WI"],
+};
 
-  if (grants.length === 0) return results;
+function normalizeStateToAbbr(area: string): string | null {
+  const lower = area.toLowerCase().trim();
+  if (lower.length === 2 && Object.values(US_STATE_ABBREVIATIONS).includes(lower.toUpperCase())) {
+    return lower.toUpperCase();
+  }
+  for (const [name, abbr] of Object.entries(US_STATE_ABBREVIATIONS)) {
+    if (lower.includes(name) || lower === abbr.toLowerCase()) return abbr;
+  }
+  return null;
+}
+
+function applyHardFilters(
+  grant: { title: string; description?: string | null; eligibility?: string | null; geographicScope?: string | null; statesEligible?: string[] | null; amountMin?: number | null; amountMax?: number | null },
+  nonprofit: { serviceArea?: string[] | null; annualBudget?: number | null; excludeKeywords?: string[] | null }
+): { pass: boolean; reason: string } {
+  if (nonprofit.excludeKeywords && nonprofit.excludeKeywords.length > 0) {
+    const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
+    const excludeLower = nonprofit.excludeKeywords.map((k: string) => k.toLowerCase());
+    const matched = excludeLower.filter((k: string) => grantText.includes(k));
+    if (matched.length > 0) {
+      return { pass: false, reason: `Contains excluded terms: ${matched.join(", ")}` };
+    }
+  }
+  return { pass: true, reason: "" };
+}
+
+function scoreKeywordMatch(
+  grant: { title: string; description?: string | null; eligibility?: string | null; focusAreas?: string[] | null },
+  nonprofit: { grantMatchingTerms?: string[] | null; programs?: any; mission?: string | null }
+): { score: number; matchedKeywords: string[] } {
+  const grantText = [grant.title, grant.description, grant.eligibility, ...(grant.focusAreas || [])].filter(Boolean).join(" ").toLowerCase();
+  const matchedKeywords: string[] = [];
+  let rawScore = 0;
+
+  const terms = nonprofit.grantMatchingTerms || [];
+  for (const term of terms) {
+    const termLower = term.toLowerCase();
+    if (termLower.split(/\s+/).length >= 2 && grantText.includes(termLower)) {
+      rawScore += 3;
+      matchedKeywords.push(term);
+    } else if (grantText.includes(termLower)) {
+      rawScore += 1.5;
+      matchedKeywords.push(term);
+    } else {
+      const words = termLower.split(/\s+/).filter(w => isSubstantiveWord(w));
+      const stemMatches = words.filter(w => grantText.includes(w));
+      if (words.length > 0 && stemMatches.length >= Math.ceil(words.length * 0.6)) {
+        rawScore += 1;
+        matchedKeywords.push(`${term} (partial)`);
+      }
+    }
+  }
+
+  if (nonprofit.programs && Array.isArray(nonprofit.programs)) {
+    for (const prog of nonprofit.programs) {
+      const progName = (prog.name || "").toLowerCase();
+      if (progName.length > 3 && grantText.includes(progName)) {
+        rawScore += 2;
+        matchedKeywords.push(`Program: ${prog.name}`);
+      }
+    }
+  }
+
+  return { score: Math.min(20, Math.round(rawScore)), matchedKeywords: Array.from(new Set(matchedKeywords)) };
+}
+
+function scoreGeography(
+  grant: { title: string; description?: string | null; eligibility?: string | null; geographicScope?: string | null; statesEligible?: string[] | null },
+  nonprofit: { serviceArea?: string[] | null }
+): { score: number; reason: string } {
+  if (!nonprofit.serviceArea || nonprofit.serviceArea.length === 0) {
+    return { score: 10, reason: "No service area defined; assuming compatible" };
+  }
+
+  const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
+  const scope = (grant.geographicScope || "").toLowerCase();
+
+  if (scope === "national" || grantText.includes("nationwide") || grantText.includes("all 50 states") || grantText.includes("national")) {
+    return { score: 15, reason: "National grant - available everywhere" };
+  }
+
+  const nonprofitStates = nonprofit.serviceArea
+    .map(a => normalizeStateToAbbr(a))
+    .filter(Boolean) as string[];
+
+  if (grant.statesEligible && grant.statesEligible.length > 0) {
+    const grantStates = grant.statesEligible.map(s => s.toUpperCase());
+    const exactMatch = nonprofitStates.some(s => grantStates.includes(s));
+    if (exactMatch) return { score: 15, reason: "Exact state match" };
+    const adjacent = nonprofitStates.some(s => {
+      const adj = ADJACENT_STATES[s] || [];
+      return grantStates.some(gs => adj.includes(gs));
+    });
+    if (adjacent) return { score: 8, reason: "Adjacent state" };
+    return { score: 0, reason: "Geographic mismatch" };
+  }
+
+  const serviceAreasLower = nonprofit.serviceArea.map((a: string) => a.toLowerCase());
+  const areaMatch = serviceAreasLower.some((area: string) => grantText.includes(area));
+  if (areaMatch) return { score: 15, reason: "Service area mentioned in grant" };
+
+  if (!grantText.match(/\b(state|county|city|region|local|statewide)\b/)) {
+    return { score: 12, reason: "No geographic restrictions detected" };
+  }
+
+  return { score: 5, reason: "May have geographic restrictions" };
+}
+
+function scoreFundingFit(
+  grant: { amountMin?: number | null; amountMax?: number | null },
+  nonprofit: { preferredGrantMin?: number | null; preferredGrantMax?: number | null; annualBudget?: number | null }
+): { score: number; reason: string } {
+  const gMin = grant.amountMin || 0;
+  const gMax = grant.amountMax || gMin;
+
+  if (gMax === 0 && gMin === 0) {
+    return { score: 8, reason: "Grant amount not specified" };
+  }
+
+  const grantAvg = (gMin + gMax) / 2;
+  const prefMin = nonprofit.preferredGrantMin || 0;
+  const prefMax = nonprofit.preferredGrantMax || (nonprofit.annualBudget ? nonprofit.annualBudget * 0.5 : Infinity);
+
+  if (prefMin === 0 && prefMax === Infinity) {
+    return { score: 10, reason: "No funding preferences set" };
+  }
+
+  if (grantAvg >= prefMin && grantAvg <= prefMax) {
+    return { score: 15, reason: `$${grantAvg.toLocaleString()} fits your preferred range` };
+  }
+  if (grantAvg < prefMin * 0.5) {
+    return { score: 5, reason: `Grant amount ($${grantAvg.toLocaleString()}) is below your preferred range` };
+  }
+  if (grantAvg > prefMax * 2) {
+    return { score: 5, reason: `Grant amount ($${grantAvg.toLocaleString()}) exceeds your preferred range` };
+  }
+  return { score: 10, reason: `Grant amount ($${grantAvg.toLocaleString()}) is close to your preferred range` };
+}
+
+function scoreSuccessProbability(
+  grant: { amountMax?: number | null; funderType?: string | null; source?: string | null; eligibility?: string | null },
+  _nonprofit: any
+): { score: number; reason: string } {
+  let score = 7;
+  const reasons: string[] = [];
+
+  const funderType = (grant.funderType || "").toLowerCase();
+  if (funderType.includes("community") || funderType.includes("local")) {
+    score += 2;
+    reasons.push("local/community funder (less competitive)");
+  } else if (funderType.includes("government") || funderType.includes("federal")) {
+    score -= 2;
+    reasons.push("federal grant (highly competitive)");
+  } else if (funderType.includes("corporate") || funderType.includes("private")) {
+    score += 1;
+    reasons.push("private/corporate funder");
+  }
+
+  if (grant.amountMax && grant.amountMax > 500000) {
+    score -= 2;
+    reasons.push("large grant (more competitive)");
+  } else if (grant.amountMax && grant.amountMax <= 25000) {
+    score += 1;
+    reasons.push("smaller grant (less competitive)");
+  }
+
+  return {
+    score: Math.max(0, Math.min(10, score)),
+    reason: reasons.length > 0 ? reasons.join("; ") : "Standard competition level"
+  };
+}
+
+async function scoreMissionAlignment(
+  grant: { id?: number; title: string; description?: string | null; funder?: string | null; focusAreas?: string[] | null },
+  nonprofit: any
+): Promise<{ score: number; reason: string }> {
+  const descLen = (grant.description || "").length;
+  if (descLen < 20) {
+    return { score: 15, reason: "Insufficient grant description for detailed mission analysis" };
+  }
 
   const profileSummary = [
     nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
-    nonprofit.programs?.length ? `Programs: ${nonprofit.programs.map((p: any) => `${p.name}: ${p.description}`).join("; ")}` : "",
+    nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => `${p.name}: ${p.description?.slice(0, 150)}`).join("; ")}` : "",
     nonprofit.serviceArea?.length ? `Service area: ${nonprofit.serviceArea.join(", ")}` : "",
-    nonprofit.annualBudget ? `Annual budget: $${nonprofit.annualBudget.toLocaleString()}` : "",
-    nonprofit.grantMatchingTerms?.length ? `Key interests: ${nonprofit.grantMatchingTerms.slice(0, 20).join(", ")}` : "",
+    nonprofit.grantMatchingTerms?.length ? `Focus areas: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 25).join(", ")}` : "",
   ].filter(Boolean).join("\n");
-
-  const grantsWithContent = grants.filter(g => g.title && (g.description || "").length > 20);
-  if (grantsWithContent.length === 0) return results;
-
-  const grantSummaries = grantsWithContent.map(g => ({
-    id: g.id,
-    title: g.title,
-    description: (g.description || "").slice(0, 500),
-  }));
 
   try {
     const response = await anthropic.messages.create({
       model: "claude-sonnet-4-5",
-      max_tokens: 4096,
+      max_tokens: 512,
       messages: [{
         role: "user",
-        content: `You are a nonprofit grant matching expert. Score how well each grant opportunity matches this nonprofit.
+        content: `Score how well this grant aligns with this nonprofit's mission on a scale of 0-40.
 
-NONPROFIT PROFILE:
+NONPROFIT:
 ${profileSummary}
 
-GRANT OPPORTUNITIES:
-${grantSummaries.map(g => `[ID:${g.id}] ${g.title}\n${g.description}`).join("\n\n")}
+GRANT:
+Title: ${grant.title}
+${grant.funder ? `Funder: ${grant.funder}` : ""}
+Description: ${(grant.description || "").slice(0, 1000)}
+${grant.focusAreas?.length ? `Focus Areas: ${grant.focusAreas.join(", ")}` : ""}
 
-For each grant, provide:
-- A relevance score from 0-100 (be honest — only truly relevant grants should score above 60)
-- A brief 1-2 sentence rationale explaining WHY it does or doesn't match
+Scoring guide:
+- 35-40: Direct, strong alignment - grant specifically funds the type of work this nonprofit does
+- 25-34: Good alignment - serves same population or addresses same core issues
+- 15-24: Moderate - some overlap but requires stretching to connect
+- 5-14: Weak - mostly different focus but some tangential connection
+- 0-4: No alignment - completely different field or population
 
-Key scoring criteria:
-- 80-100: Grant directly funds the type of work this nonprofit does
-- 60-79: Grant is somewhat relevant, nonprofit could make a competitive case
-- 40-59: Tangentially related, would require stretching to apply
-- 0-39: Not a good fit, different field or population
+Consider: Same population served? Same issues addressed? Would this fund their actual programs? Values aligned?
 
-Return ONLY a JSON array with objects: [{"id": number, "score": number, "rationale": "string"}, ...]`
+Return ONLY JSON: {"score": NUMBER, "reason": "1-2 sentence explanation"}`
       }],
     });
 
     const text = response.content[0].type === "text" ? response.content[0].text : "";
-    const jsonMatch = text.match(/\[[\s\S]*\]/);
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (item.id && typeof item.score === "number" && item.rationale) {
-            results.set(item.id, {
-              aiScore: Math.max(0, Math.min(100, Math.round(item.score))),
-              aiRationale: item.rationale,
-            });
-          }
-        }
-      }
+      return {
+        score: Math.max(0, Math.min(40, Math.round(parsed.score || 0))),
+        reason: parsed.reason || "Mission alignment scored by AI"
+      };
     }
-    console.log(`Claude scored ${results.size} grants`);
   } catch (err: any) {
-    console.error(`Claude grant scoring failed: ${err.message}`);
+    console.error(`Mission alignment scoring error: ${err.message}`);
+  }
+  return { score: 15, reason: "Could not analyze mission alignment" };
+}
+
+async function calculateMultiFactorScore(
+  grant: { id?: number; title: string; description?: string | null; eligibility?: string | null; focusAreas?: string[] | null; amountMin?: number | null; amountMax?: number | null; funder?: string | null; funderType?: string | null; source?: string | null; geographicScope?: string | null; statesEligible?: string[] | null },
+  nonprofit: any,
+  skipAI: boolean = false
+): Promise<{
+  score: number;
+  category: string;
+  rationale: string;
+  breakdown: {
+    mission: number; missionReason: string;
+    keywords: number; matchedKeywords: string[];
+    geography: number; geoReason: string;
+    fundingFit: number; fundingReason: string;
+    successProbability: number; probabilityReason: string;
+  };
+}> {
+  const hardFilter = applyHardFilters(grant, nonprofit);
+  if (!hardFilter.pass) {
+    return {
+      score: 0,
+      category: "filtered",
+      rationale: hardFilter.reason,
+      breakdown: {
+        mission: 0, missionReason: "Filtered out",
+        keywords: 0, matchedKeywords: [],
+        geography: 0, geoReason: "Filtered out",
+        fundingFit: 0, fundingReason: "Filtered out",
+        successProbability: 0, probabilityReason: hardFilter.reason,
+      },
+    };
+  }
+
+  const keywordResult = scoreKeywordMatch(grant, nonprofit);
+  const geoResult = scoreGeography(grant, nonprofit);
+  const fundingResult = scoreFundingFit(grant, nonprofit);
+  const probResult = scoreSuccessProbability(grant, nonprofit);
+
+  let missionResult: { score: number; reason: string };
+  if (skipAI) {
+    const quickScore = Math.min(40, Math.round(keywordResult.score * 2));
+    missionResult = { score: quickScore, reason: `Estimated from keyword overlap (${keywordResult.matchedKeywords.length} matches)` };
+  } else {
+    missionResult = await scoreMissionAlignment(grant, nonprofit);
+  }
+
+  const totalScore = missionResult.score + keywordResult.score + geoResult.score + fundingResult.score + probResult.score;
+  const clampedScore = Math.max(0, Math.min(100, totalScore));
+
+  let category: string;
+  if (clampedScore >= 85) category = "perfect";
+  else if (clampedScore >= 70) category = "strong";
+  else if (clampedScore >= 50) category = "worth";
+  else category = "longshot";
+
+  const rationaleItems: string[] = [];
+  if (missionResult.score >= 25) rationaleItems.push(`Strong mission alignment (${missionResult.score}/40)`);
+  else if (missionResult.score >= 15) rationaleItems.push(`Moderate mission alignment (${missionResult.score}/40)`);
+  else rationaleItems.push(`Weak mission alignment (${missionResult.score}/40)`);
+
+  if (keywordResult.matchedKeywords.length > 0) {
+    rationaleItems.push(`${keywordResult.matchedKeywords.length} keyword matches (${keywordResult.score}/20)`);
+  }
+  rationaleItems.push(`${geoResult.reason} (${geoResult.score}/15)`);
+  rationaleItems.push(`${fundingResult.reason} (${fundingResult.score}/15)`);
+  if (probResult.reason !== "Standard competition level") {
+    rationaleItems.push(`${probResult.reason} (${probResult.score}/10)`);
+  }
+
+  return {
+    score: clampedScore,
+    category,
+    rationale: rationaleItems.join(". ") + ".",
+    breakdown: {
+      mission: missionResult.score,
+      missionReason: missionResult.reason,
+      keywords: keywordResult.score,
+      matchedKeywords: keywordResult.matchedKeywords,
+      geography: geoResult.score,
+      geoReason: geoResult.reason,
+      fundingFit: fundingResult.score,
+      fundingReason: fundingResult.reason,
+      successProbability: probResult.score,
+      probabilityReason: probResult.reason,
+    },
+  };
+}
+
+async function batchScoreGrantsWithAI(
+  grantsToScore: Array<{ id: number; title: string; description?: string | null; funder?: string | null; focusAreas?: string[] | null; amountMin?: number | null; amountMax?: number | null; funderType?: string | null; source?: string | null; eligibility?: string | null; geographicScope?: string | null; statesEligible?: string[] | null }>,
+  nonprofit: any
+): Promise<Map<number, { score: number; category: string; rationale: string; breakdown: any }>> {
+  const results = new Map<number, { score: number; category: string; rationale: string; breakdown: any }>();
+  if (grantsToScore.length === 0) return results;
+
+  const concurrency = 5;
+  for (let i = 0; i < grantsToScore.length; i += concurrency) {
+    const batch = grantsToScore.slice(i, i + concurrency);
+    const promises = batch.map(async (grant) => {
+      const result = await calculateMultiFactorScore(grant, nonprofit, false);
+      return { id: grant.id, result };
+    });
+    const batchResults = await Promise.all(promises);
+    for (const { id, result } of batchResults) {
+      results.set(id, result);
+    }
   }
 
   return results;
@@ -783,10 +1069,10 @@ async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportu
       closeDate: synopsis.responseDate || synopsis.closeDate || opp.closeDate || forecast.estimatedPostDate || "",
       description: synopsis.synopsisDesc || opp.description || "",
       eligibility: synopsis.applicantEligibilityDesc || synopsis.applicantTypes?.map((t: any) => ELIGIBILITY_MAP[t] || t).join(", ") || "",
-      awardCeiling: sanitizeNumber(synopsis.awardCeiling),
-      awardFloor: sanitizeNumber(synopsis.awardFloor),
-      estimatedFunding: sanitizeNumber(synopsis.estimatedFunding),
-      expectedAwards: sanitizeNumber(synopsis.expectedNumberAwards),
+      awardCeiling: sanitizeNumber(synopsis.awardCeiling) ?? undefined,
+      awardFloor: sanitizeNumber(synopsis.awardFloor) ?? undefined,
+      estimatedFunding: sanitizeNumber(synopsis.estimatedFunding) ?? undefined,
+      expectedAwards: sanitizeNumber(synopsis.expectedNumberAwards) ?? undefined,
       fundingCategories: synopsis.fundingActivityCategories || opp.fundingCategories || [],
       costSharing: synopsis.costSharing ?? false,
       status: opp.oppStatus || opp.opportunityStatus || "",
@@ -799,159 +1085,6 @@ async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportu
 
 function isSubstantiveWord(word: string): boolean {
   return word.length > 3 && !STOPWORDS.has(word.toLowerCase());
-}
-
-function computeMatchScore(
-  grant: { title: string; description?: string | null; eligibility?: string | null; focusAreas?: string[] | null; amountMin?: number | null; amountMax?: number | null },
-  nonprofit: { mission?: string | null; grantMatchingTerms?: string[] | null; serviceArea?: string[] | null; preferredGrantMin?: number | null; preferredGrantMax?: number | null; excludeKeywords?: string[] | null; programs?: any; annualBudget?: number | null }
-): { score: number; rationale: string; category: string } {
-  const reasons: string[] = [];
-  let totalPoints = 0;
-  let maxPoints = 0;
-
-  const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
-  const grantFocusLower = (grant.focusAreas || []).map(a => (typeof a === "string" ? a : String(a)).toLowerCase());
-
-  const terms = (nonprofit.grantMatchingTerms || [])
-    .map((t: string) => t.toLowerCase())
-    .filter((t: string) => {
-      if (/^[A-Z][a-z]+ [A-Z][a-z]+$/i.test(t)) return false;
-      const words = t.split(/\s+/).filter(isSubstantiveWord);
-      return words.length > 0;
-    });
-
-  if (terms.length > 0) {
-    maxPoints += 40;
-    let matchedTerms = 0;
-    const matched: string[] = [];
-    for (const term of terms) {
-      const isMultiWord = term.split(/\s+/).length >= 2;
-      if (isMultiWord) {
-        if (grantText.includes(term) || grantFocusLower.some(a => a.includes(term) || term.includes(a))) {
-          matchedTerms += 2;
-          if (matched.length < 8) matched.push(term);
-        }
-      } else {
-        if (isSubstantiveWord(term) && (grantText.includes(term) || grantFocusLower.some(a => a.includes(term)))) {
-          matchedTerms++;
-          if (matched.length < 8) matched.push(term);
-        }
-      }
-    }
-    const termScore = Math.min(40, Math.round((matchedTerms / Math.min(terms.length, 20)) * 40));
-    totalPoints += termScore;
-    if (matched.length > 0) {
-      reasons.push(`${matched.length} matching term${matched.length > 1 ? "s" : ""}: ${matched.join(", ")}`);
-    } else {
-      reasons.push("No direct keyword matches");
-    }
-  }
-
-  if (nonprofit.mission) {
-    maxPoints += 25;
-    const missionWords = nonprofit.mission.toLowerCase().split(/\s+/).filter(isSubstantiveWord);
-    const uniqueMissionWords = Array.from(new Set(missionWords));
-    let missionOverlap = 0;
-    for (const word of uniqueMissionWords) {
-      if (grantText.includes(word)) missionOverlap++;
-    }
-    const missionScore = uniqueMissionWords.length > 0
-      ? Math.min(25, Math.round((missionOverlap / Math.min(uniqueMissionWords.length, 15)) * 25))
-      : 0;
-    totalPoints += missionScore;
-    if (missionScore >= 15) {
-      reasons.push("Strong mission alignment");
-    } else if (missionScore >= 8) {
-      reasons.push("Moderate mission alignment");
-    } else {
-      reasons.push("Weak mission alignment");
-    }
-  }
-
-  if (nonprofit.programs && Array.isArray(nonprofit.programs) && nonprofit.programs.length > 0) {
-    maxPoints += 15;
-    let programMatch = 0;
-    const matchedPrograms: string[] = [];
-    for (const prog of nonprofit.programs) {
-      const progName = (prog.name || "").toLowerCase();
-      const progDesc = (prog.description || "").toLowerCase();
-
-      if (progName && progName.split(/\s+/).length >= 2 && grantText.includes(progName)) {
-        programMatch++;
-        matchedPrograms.push(prog.name);
-      } else if (progDesc) {
-        const progWords = progDesc.split(/\s+/).filter((w: string) => isSubstantiveWord(w));
-        const overlap = progWords.filter((w: string) => grantText.includes(w)).length;
-        const ratio = progWords.length > 0 ? overlap / progWords.length : 0;
-        if (overlap >= 4 && ratio >= 0.3) {
-          programMatch++;
-          matchedPrograms.push(prog.name);
-        }
-      }
-    }
-    const progScore = Math.min(15, Math.round((programMatch / nonprofit.programs.length) * 15));
-    totalPoints += progScore;
-    if (matchedPrograms.length > 0) {
-      reasons.push(`Programs align: ${matchedPrograms.slice(0, 3).join(", ")}`);
-    }
-  }
-
-  if (nonprofit.preferredGrantMin || nonprofit.preferredGrantMax) {
-    maxPoints += 10;
-    const gMin = grant.amountMin || 0;
-    const gMax = grant.amountMax || gMin;
-    const pMin = nonprofit.preferredGrantMin || 0;
-    const pMax = nonprofit.preferredGrantMax || pMin * 3;
-    if (gMax > 0) {
-      const overlaps = gMin <= pMax && gMax >= pMin;
-      if (overlaps) {
-        totalPoints += 10;
-        reasons.push("Grant amount fits your preferred range");
-      } else if (gMin > pMax) {
-        totalPoints += 2;
-        reasons.push("Grant amount exceeds your preferred range");
-      } else {
-        totalPoints += 3;
-        reasons.push("Grant amount below your preferred range");
-      }
-    }
-  }
-
-  if (nonprofit.serviceArea && nonprofit.serviceArea.length > 0) {
-    maxPoints += 10;
-    const serviceAreasLower = nonprofit.serviceArea.map((a: string) => a.toLowerCase());
-    const areaMatch = serviceAreasLower.some((area: string) =>
-      grantText.includes(area) || area === "national" || area === "nationwide"
-    );
-    if (areaMatch || grantText.includes("national") || grantText.includes("nationwide") || !grantText.match(/\b(state|county|city|region|local)\b/)) {
-      totalPoints += 10;
-      reasons.push("Service area compatible");
-    } else {
-      totalPoints += 3;
-      reasons.push("May have geographic restrictions");
-    }
-  }
-
-  if (nonprofit.excludeKeywords && nonprofit.excludeKeywords.length > 0) {
-    const excludeLower = nonprofit.excludeKeywords.map((k: string) => k.toLowerCase());
-    const excluded = excludeLower.filter((k: string) => grantText.includes(k));
-    if (excluded.length > 0) {
-      totalPoints = Math.max(0, totalPoints - 20);
-      reasons.push(`Contains excluded terms: ${excluded.join(", ")}`);
-    }
-  }
-
-  const finalMax = Math.max(maxPoints, 1);
-  const rawScore = Math.round((totalPoints / finalMax) * 100);
-  const score = Math.max(0, Math.min(100, rawScore));
-
-  let category: string;
-  if (score >= 85) category = "perfect";
-  else if (score >= 70) category = "strong";
-  else if (score >= 50) category = "worth";
-  else category = "longshot";
-
-  return { score, rationale: reasons.join(". ") + ".", category };
 }
 
 function parseGrantsGovDate(dateStr: string): Date | null {
@@ -1072,10 +1205,53 @@ Return ONLY a JSON array of search query strings. Example:
   }
 }
 
+const CURATED_GRANT_SOURCES = [
+  { name: "Walmart Foundation", url: "walmart.org", category: "corporate", searchTerms: ["Walmart Foundation grant", "Walmart community grant program"] },
+  { name: "Target Foundation", url: "target.com/corporate-responsibility", category: "corporate", searchTerms: ["Target Foundation grant program nonprofit"] },
+  { name: "Google.org", url: "google.org", category: "corporate", searchTerms: ["Google.org grant nonprofit", "Google Impact Challenge grant"] },
+  { name: "Microsoft Philanthropies", url: "microsoft.com/philanthropies", category: "corporate", searchTerms: ["Microsoft Philanthropies grant", "Microsoft nonprofit grant"] },
+  { name: "Bank of America Foundation", url: "bankofamerica.com/foundation", category: "corporate", searchTerms: ["Bank of America charitable foundation grant"] },
+  { name: "Wells Fargo Foundation", url: "wellsfargo.com/about/corporate-responsibility", category: "corporate", searchTerms: ["Wells Fargo Foundation community grant"] },
+  { name: "Home Depot Foundation", url: "homedepotfoundation.org", category: "corporate", searchTerms: ["Home Depot Foundation grant nonprofit"] },
+  { name: "PepsiCo Foundation", url: "pepsico.com/our-impact", category: "corporate", searchTerms: ["PepsiCo Foundation grant program", "Pepsi nonprofit grant"] },
+  { name: "REI Co-op", url: "rei.com/stewardship", category: "corporate", searchTerms: ["REI cooperative action fund grant", "REI nonprofit grant outdoors"] },
+  { name: "Patagonia Foundation", url: "patagonia.com/actionworks", category: "corporate", searchTerms: ["Patagonia environmental grants nonprofit"] },
+  { name: "JPMorgan Chase Foundation", url: "jpmorganchase.com/impact", category: "corporate", searchTerms: ["JPMorgan Chase Foundation grant community"] },
+  { name: "Coca-Cola Foundation", url: "coca-colacompany.com/social-impact", category: "corporate", searchTerms: ["Coca Cola Foundation grant nonprofit"] },
+  { name: "Ford Foundation", url: "fordfoundation.org", category: "foundation", searchTerms: ["Ford Foundation grant program"] },
+  { name: "Robert Wood Johnson Foundation", url: "rwjf.org", category: "foundation", searchTerms: ["Robert Wood Johnson Foundation grant"] },
+  { name: "W.K. Kellogg Foundation", url: "wkkf.org", category: "foundation", searchTerms: ["Kellogg Foundation grant nonprofit"] },
+  { name: "MacArthur Foundation", url: "macfound.org", category: "foundation", searchTerms: ["MacArthur Foundation grant program"] },
+  { name: "Annie E. Casey Foundation", url: "aecf.org", category: "foundation", searchTerms: ["Annie E Casey Foundation grant youth"] },
+  { name: "Rockefeller Foundation", url: "rockefellerfoundation.org", category: "foundation", searchTerms: ["Rockefeller Foundation grant opportunity"] },
+  { name: "Bloomberg Philanthropies", url: "bloomberg.org", category: "foundation", searchTerms: ["Bloomberg Philanthropies grant"] },
+  { name: "Kresge Foundation", url: "kresge.org", category: "foundation", searchTerms: ["Kresge Foundation grant nonprofit"] },
+  { name: "Knight Foundation", url: "knightfoundation.org", category: "foundation", searchTerms: ["Knight Foundation grant community"] },
+  { name: "GrantWatch", url: "grantwatch.com", category: "aggregator", searchTerms: [] },
+  { name: "Instrumentl", url: "instrumentl.com", category: "aggregator", searchTerms: [] },
+  { name: "Candid", url: "candid.org", category: "aggregator", searchTerms: [] },
+  { name: "EPA Grants", url: "epa.gov/grants", category: "specialty_env", searchTerms: ["EPA environmental grant nonprofit"] },
+  { name: "NOAA Grants", url: "noaa.gov/funding-opportunities", category: "specialty_env", searchTerms: ["NOAA grant ocean marine safety"] },
+  { name: "NEA Grants", url: "arts.gov/grants", category: "specialty_arts", searchTerms: ["National Endowment for the Arts grant"] },
+  { name: "US Coast Guard Grants", url: "uscg.mil", category: "specialty_safety", searchTerms: ["US Coast Guard boating safety grant", "Coast Guard nonprofit grant"] },
+  { name: "BoatUS Foundation", url: "boatus.org", category: "specialty_safety", searchTerms: ["BoatUS Foundation grant boating safety"] },
+  { name: "Sport Fish Restoration", url: "fws.gov/program/sport-fish-restoration", category: "specialty_safety", searchTerms: ["Sport Fish Restoration boating safety grant"] },
+];
+
+const FLORIDA_GRANT_SOURCES = [
+  { searchTerms: ["Florida community foundation grant nonprofit"] },
+  { searchTerms: ["Miami Foundation grant nonprofit"] },
+  { searchTerms: ["Florida Fish Wildlife Conservation grant"] },
+  { searchTerms: ["Florida Division of Cultural Affairs grant"] },
+  { searchTerms: ["Florida state grant nonprofit 2025 2026"] },
+  { searchTerms: ["Miami-Dade County grant nonprofit program"] },
+  { searchTerms: ["South Florida community foundation grant"] },
+];
+
 async function extractGrantsFromSearchResults(
   searchResults: Array<{title: string; url: string; snippet: string}>,
   nonprofit: any
-): Promise<Array<{title: string; funder: string; url: string; description: string; amount: string; deadline: string; matchScore: number; matchRationale: string}>> {
+): Promise<Array<{title: string; funder: string; url: string; description: string; amountMin: string; amountMax: string; deadline: string; focusAreas: string[]; geographicScope: string; statesEligible: string[]; eligibility: string; funderType: string; grantType: string; applicationUrl: string}>> {
   const pagesToScrape = searchResults.filter(r => {
     const url = r.url.toLowerCase();
     return !url.includes("grants.gov") &&
@@ -1107,6 +1283,7 @@ async function extractGrantsFromSearchResults(
     nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
     nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => p.name).join(", ")}` : "",
     nonprofit.grantMatchingTerms?.length ? `Focus: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 15).join(", ")}` : "",
+    nonprofit.serviceArea?.length ? `Location: ${nonprofit.serviceArea.join(", ")}` : "",
   ].filter(Boolean).join("\n");
 
   try {
@@ -1115,32 +1292,41 @@ async function extractGrantsFromSearchResults(
       max_tokens: 4096,
       messages: [{
         role: "user",
-        content: `You are a nonprofit grant expert. Analyze these web pages and extract any REAL grant/funding opportunities that are relevant to this nonprofit. Only include ACTUAL grant programs with real details — do not invent or hallucinate grants.
+        content: `You are a nonprofit grant expert. Extract REAL grant/funding opportunities from these web pages. Only include ACTUAL programs — NEVER invent or hallucinate grants.
 
 NONPROFIT PROFILE:
 ${profileSummary}
 
-WEB PAGES SCRAPED:
-${scrapedPages.map((p, i) => `--- PAGE ${i + 1} ---\nURL: ${p.url}\nTitle: ${p.title}\nSearch Result: ${p.searchTitle} - ${p.searchSnippet}\nContent: ${p.content}`).join("\n\n")}
+WEB PAGES:
+${scrapedPages.map((p, i) => `--- PAGE ${i + 1} ---\nURL: ${p.url}\nTitle: ${p.title}\nSearch: ${p.searchTitle} - ${p.searchSnippet}\nContent: ${p.content}`).join("\n\n")}
 
-For each REAL grant opportunity you find, extract:
-- title: The name of the grant program
-- funder: Who provides the grant (company, foundation, etc.)
-- url: The URL where it was found
-- description: Brief description of what the grant funds (use info from the page, don't make things up)
-- amount: Grant amount if mentioned (or "Not specified")
-- deadline: Application deadline if mentioned (or "Not specified")
-- matchScore: 0-100 score of how relevant this grant is to the nonprofit
-- matchRationale: 1-2 sentences explaining why this is or isn't a good match
+For each REAL grant opportunity, extract this STRUCTURED data:
+{
+  "title": "Grant program name",
+  "funder": "Organization offering the grant",
+  "url": "URL where it was found",
+  "description": "What this grant funds (from the page, don't make up)",
+  "amountMin": "Minimum amount or 'Not specified'",
+  "amountMax": "Maximum amount or 'Not specified'",
+  "deadline": "YYYY-MM-DD format or 'Not specified'",
+  "focusAreas": ["education", "youth", "safety"],
+  "geographicScope": "national" | "state" | "regional" | "local" | "unknown",
+  "statesEligible": ["FL", "GA"] or [],
+  "eligibility": "Requirements like '501c3, minimum 2 years' or 'Not specified'",
+  "funderType": "foundation" | "corporate" | "government" | "community_foundation",
+  "grantType": "operating" | "project" | "capital" | "capacity_building" | "unknown",
+  "applicationUrl": "Direct link to apply or 'Not specified'"
+}
 
-IMPORTANT:
+RULES:
 - Only extract grants that ACTUALLY exist on the scraped pages
-- Do NOT invent grant programs
-- If a page is just an article about grants or a list of tips, skip it
-- Be strict: only real, active grant/funding opportunities
-- If no real grants are found, return an empty array
+- Do NOT invent grant programs — fabricating grants is dangerous
+- Skip pages that are just articles about grants or tips
+- Be strict: only real, active or upcoming grant/funding opportunities
+- If information isn't on the page, use "Not specified" or empty array
+- If no real grants found, return empty array []
 
-Return ONLY a JSON array: [{"title": "...", "funder": "...", "url": "...", "description": "...", "amount": "...", "deadline": "...", "matchScore": 0, "matchRationale": "..."}, ...]`
+Return ONLY a JSON array.`
       }],
     });
 
@@ -1402,10 +1588,15 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
 
         const descClean = description.replace(/<[^>]*>/g, " ").replace(/&[a-z]+;/gi, " ").slice(0, 2000);
 
-        const { score, rationale, category } = computeMatchScore(
-          { title, description: descClean, eligibility, focusAreas, amountMin, amountMax },
-          nonprofit
+        const quickResult = await calculateMultiFactorScore(
+          { title, description: descClean, eligibility, focusAreas, amountMin, amountMax, funder: agencyName, funderType: "Government", source: "grants.gov" },
+          nonprofit,
+          true
         );
+
+        if (quickResult.category === "filtered") {
+          continue;
+        }
 
         const grantUrl = `https://www.grants.gov/search-results-detail/${hit.id}`;
 
@@ -1420,9 +1611,10 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
           eligibility: eligibility || null,
           focusAreas: focusAreas.length > 0 ? focusAreas : null,
           funderType: "Government",
-          matchScore: score,
-          matchCategory: category,
-          matchRationale: rationale,
+          matchScore: quickResult.score,
+          matchCategory: quickResult.category,
+          matchRationale: quickResult.rationale,
+          scoreBreakdown: quickResult.breakdown,
           source: "grants.gov",
           grantsGovId: hit.id,
           opportunityNumber: hit.number || detail?.number || null,
@@ -1434,34 +1626,28 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
         newCount++;
       }
 
-      console.log(`Step 4: Claude AI scoring top ${Math.min(savedGrants.length, 30)} grants...`);
+      console.log(`Step 4: AI mission scoring top ${Math.min(savedGrants.length, 25)} grants...`);
       const topGrants = savedGrants
         .sort((a: any, b: any) => (b.matchScore || 0) - (a.matchScore || 0))
-        .slice(0, 30);
+        .slice(0, 25);
 
       if (topGrants.length > 0) {
-        const aiScores = await claudeScoreGrants(topGrants, nonprofit);
+        const aiScores = await batchScoreGrantsWithAI(topGrants, nonprofit);
 
-        for (const [grantId, aiResult] of aiScores) {
+        for (const [grantId, aiResult] of Array.from(aiScores.entries())) {
           const existingGrant = savedGrants.find((g: any) => g.id === grantId);
           if (existingGrant) {
-            const keywordScore = existingGrant.matchScore || 0;
-            const blendedScore = Math.round(keywordScore * 0.3 + aiResult.aiScore * 0.7);
-            let blendedCategory: string;
-            if (blendedScore >= 85) blendedCategory = "perfect";
-            else if (blendedScore >= 70) blendedCategory = "strong";
-            else if (blendedScore >= 50) blendedCategory = "worth";
-            else blendedCategory = "longshot";
-
             await storage.updateGrant(grantId, {
-              matchScore: blendedScore,
-              matchCategory: blendedCategory,
-              matchRationale: aiResult.aiRationale,
+              matchScore: aiResult.score,
+              matchCategory: aiResult.category,
+              matchRationale: aiResult.rationale,
+              scoreBreakdown: aiResult.breakdown,
             });
 
-            existingGrant.matchScore = blendedScore;
-            existingGrant.matchCategory = blendedCategory;
-            existingGrant.matchRationale = aiResult.aiRationale;
+            existingGrant.matchScore = aiResult.score;
+            existingGrant.matchCategory = aiResult.category;
+            existingGrant.matchRationale = aiResult.rationale;
+            existingGrant.scoreBreakdown = aiResult.breakdown;
           }
         }
       }
@@ -1497,18 +1683,39 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
         return res.status(400).json({ message: "Please set up your nonprofit profile first" });
       }
 
-      console.log("Private Discovery Step 1: Generating search queries...");
-      const searchQueries = await generatePrivateGrantQueries(nonprofit);
+      console.log("Private Discovery Step 1: Generating search queries from AI + curated sources...");
+      const aiQueries = await generatePrivateGrantQueries(nonprofit);
+
+      const curatedQueries: string[] = [];
+      for (const source of CURATED_GRANT_SOURCES) {
+        for (const term of source.searchTerms) {
+          curatedQueries.push(term);
+        }
+      }
+
+      const serviceAreas = nonprofit.serviceArea || [];
+      const isInFlorida = serviceAreas.some((a: string) => a.toLowerCase().includes("florida") || a.toLowerCase() === "fl");
+      if (isInFlorida) {
+        for (const source of FLORIDA_GRANT_SOURCES) {
+          curatedQueries.push(...source.searchTerms);
+        }
+      }
+
+      const allQueries = [...aiQueries];
+      const shuffledCurated = curatedQueries.sort(() => Math.random() - 0.5);
+      allQueries.push(...shuffledCurated.slice(0, 20));
+
+      const searchQueries = allQueries.slice(0, 30);
       if (searchQueries.length === 0) {
         return res.json({ message: "Could not generate search queries", newGrants: 0, searchQueries: [], scoreDistribution: { perfect: 0, strong: 0, worth: 0, longshot: 0 } });
       }
-      console.log(`Generated ${searchQueries.length} private grant search queries:`, searchQueries);
+      console.log(`Generated ${searchQueries.length} search queries (${aiQueries.length} AI + ${Math.min(shuffledCurated.length, 20)} curated)`);
 
       console.log("Private Discovery Step 2: Searching the web...");
       const allSearchResults: Array<{title: string; url: string; snippet: string}> = [];
       const seenUrls = new Set<string>();
       for (const query of searchQueries) {
-        const results = await searchWebForGrants(query, 8);
+        const results = await searchWebForGrants(query, 6);
         for (const r of results) {
           const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
           if (!seenUrls.has(normalizedUrl)) {
@@ -1519,9 +1726,9 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       }
       console.log(`Found ${allSearchResults.length} unique web pages to analyze`);
 
-      console.log("Private Discovery Step 3: Scraping and extracting grants with AI...");
-      const batchSize = 15;
-      const allExtracted: Array<{title: string; funder: string; url: string; description: string; amount: string; deadline: string; matchScore: number; matchRationale: string}> = [];
+      console.log("Private Discovery Step 3: AI structured extraction from pages...");
+      const batchSize = 12;
+      const allExtracted: any[] = [];
       for (let i = 0; i < allSearchResults.length; i += batchSize) {
         const batch = allSearchResults.slice(i, i + batchSize);
         const extracted = await extractGrantsFromSearchResults(batch, nonprofit);
@@ -1529,23 +1736,30 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       }
       console.log(`AI extracted ${allExtracted.length} private grant opportunities`);
 
+      console.log("Private Discovery Step 4: Multi-factor scoring and saving...");
       let newCount = 0;
       const savedGrants: any[] = [];
       const seenTitles = new Set<string>();
+      const existingGrants = await storage.getGrants();
 
       for (const grant of allExtracted) {
         const titleKey = grant.title.toLowerCase().trim();
         if (seenTitles.has(titleKey)) continue;
         seenTitles.add(titleKey);
 
-        const existingGrants = await storage.getGrants();
         const alreadyExists = existingGrants.some(
           (g: any) => g.url === grant.url || g.title.toLowerCase() === titleKey
         );
         if (alreadyExists) continue;
 
-        const amountMatch = grant.amount?.match(/\$?([\d,]+)/);
-        const amountMax = amountMatch ? parseInt(amountMatch[1].replace(/,/g, "")) : null;
+        const parseAmount = (val: string): number | null => {
+          if (!val || val === "Not specified") return null;
+          const match = val.replace(/[$,]/g, "").match(/(\d+)/);
+          return match ? parseInt(match[1]) : null;
+        };
+
+        const amountMin = parseAmount(grant.amountMin);
+        const amountMax = parseAmount(grant.amountMax);
 
         let deadlineDate: Date | null = null;
         if (grant.deadline && grant.deadline !== "Not specified") {
@@ -1553,27 +1767,55 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
           if (!isNaN(d.getTime())) deadlineDate = d;
         }
 
-        let matchCategory: string;
-        const score = Math.max(0, Math.min(100, grant.matchScore));
-        if (score >= 85) matchCategory = "perfect";
-        else if (score >= 70) matchCategory = "strong";
-        else if (score >= 50) matchCategory = "worth";
-        else matchCategory = "longshot";
+        const extractedFocusAreas = Array.isArray(grant.focusAreas) && grant.focusAreas.length > 0 ? grant.focusAreas : null;
+        const funderType = grant.funderType === "corporate" ? "Private/Corporate"
+          : grant.funderType === "foundation" ? "Foundation"
+          : grant.funderType === "community_foundation" ? "Community"
+          : grant.funderType === "government" ? "Government"
+          : "Private/Corporate";
+
+        const geoScope = grant.geographicScope !== "unknown" ? grant.geographicScope : null;
+        const statesEligible = Array.isArray(grant.statesEligible) && grant.statesEligible.length > 0 ? grant.statesEligible : null;
+
+        const scoreResult = await calculateMultiFactorScore(
+          {
+            title: grant.title,
+            description: grant.description,
+            eligibility: grant.eligibility !== "Not specified" ? grant.eligibility : null,
+            focusAreas: extractedFocusAreas,
+            amountMin,
+            amountMax,
+            funder: grant.funder,
+            funderType,
+            source: "web",
+            geographicScope: geoScope,
+            statesEligible,
+          },
+          nonprofit,
+          allExtracted.length > 15
+        );
+
+        if (scoreResult.category === "filtered") continue;
 
         const saved = await storage.createGrant({
           title: grant.title,
           funder: grant.funder,
-          amountMin: null,
+          amountMin: amountMin && amountMin > 0 ? amountMin : null,
           amountMax: amountMax && amountMax > 0 ? amountMax : null,
           deadline: deadlineDate,
           url: grant.url,
           description: grant.description || null,
-          eligibility: null,
-          focusAreas: null,
-          funderType: "Private/Corporate",
-          matchScore: score,
-          matchCategory,
-          matchRationale: grant.matchRationale,
+          eligibility: grant.eligibility !== "Not specified" ? grant.eligibility : null,
+          focusAreas: extractedFocusAreas,
+          funderType,
+          matchScore: scoreResult.score,
+          matchCategory: scoreResult.category,
+          matchRationale: scoreResult.rationale,
+          scoreBreakdown: scoreResult.breakdown,
+          geographicScope: geoScope,
+          statesEligible,
+          grantType: grant.grantType !== "unknown" ? grant.grantType : null,
+          applicationUrl: grant.applicationUrl !== "Not specified" ? grant.applicationUrl : null,
           source: "web",
           grantsGovId: null,
           opportunityNumber: null,
@@ -1583,6 +1825,26 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
 
         savedGrants.push(saved);
         newCount++;
+      }
+
+      if (savedGrants.length > 0 && savedGrants.length <= 20) {
+        console.log("Private Discovery Step 5: Full AI scoring for saved grants...");
+        const fullScores = await batchScoreGrantsWithAI(savedGrants, nonprofit);
+        for (const [grantId, aiResult] of Array.from(fullScores.entries())) {
+          const existingGrant = savedGrants.find((g: any) => g.id === grantId);
+          if (existingGrant) {
+            await storage.updateGrant(grantId, {
+              matchScore: aiResult.score,
+              matchCategory: aiResult.category,
+              matchRationale: aiResult.rationale,
+              scoreBreakdown: aiResult.breakdown,
+            });
+            existingGrant.matchScore = aiResult.score;
+            existingGrant.matchCategory = aiResult.category;
+            existingGrant.matchRationale = aiResult.rationale;
+            existingGrant.scoreBreakdown = aiResult.breakdown;
+          }
+        }
       }
 
       const scoreDist = {
@@ -1595,13 +1857,14 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       console.log(`Private discovery complete. Found ${newCount} grants: ${scoreDist.perfect} perfect, ${scoreDist.strong} strong, ${scoreDist.worth} worth, ${scoreDist.longshot} longshot`);
 
       res.json({
-        message: `Discovered ${newCount} grants from private/corporate sources`,
+        message: `Discovered ${newCount} grants from ${CURATED_GRANT_SOURCES.length}+ private/corporate sources`,
         totalSearched: allSearchResults.length,
         newGrants: newCount,
         alreadyExisted: 0,
         searchQueries,
         scoreDistribution: scoreDist,
         grants: savedGrants,
+        sourcesSearched: CURATED_GRANT_SOURCES.length,
       });
     } catch (e: any) {
       console.error("Private grant discovery error:", e);
@@ -1618,9 +1881,10 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
 
       const allGrants = await storage.getGrants();
       let updated = 0;
+      let filtered = 0;
 
       for (const grant of allGrants) {
-        const { score, rationale, category } = computeMatchScore(
+        const result = await calculateMultiFactorScore(
           {
             title: grant.title,
             description: grant.description,
@@ -1628,19 +1892,30 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
             focusAreas: grant.focusAreas,
             amountMin: grant.amountMin,
             amountMax: grant.amountMax,
+            funder: grant.funder,
+            funderType: grant.funderType,
+            source: grant.source,
+            geographicScope: grant.geographicScope,
+            statesEligible: grant.statesEligible,
           },
-          nonprofit
+          nonprofit,
+          allGrants.length > 50
         );
 
+        if (result.category === "filtered") {
+          filtered++;
+        }
+
         await storage.updateGrant(grant.id, {
-          matchScore: score,
-          matchCategory: category,
-          matchRationale: rationale,
+          matchScore: result.score,
+          matchCategory: result.category,
+          matchRationale: result.rationale,
+          scoreBreakdown: result.breakdown,
         });
         updated++;
       }
 
-      res.json({ message: `Re-scored ${updated} grants against your current profile`, updated });
+      res.json({ message: `Re-scored ${updated} grants (${filtered} filtered). Updated against your current profile.`, updated, filtered });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
@@ -2046,6 +2321,69 @@ Write compelling, specific, outcome-focused responses. Be concise.`
       res.setHeader("Content-Type", "text/plain");
       res.setHeader("Content-Disposition", `attachment; filename="application-${appResult.id}.txt"`);
       res.send(content);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/grants/:id/feedback", async (req, res) => {
+    try {
+      const feedback = await storage.getGrantFeedback(parseInt(req.params.id));
+      res.json(feedback);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grants/:id/feedback", async (req, res) => {
+    try {
+      const { isGoodMatch, reason } = req.body;
+      if (typeof isGoodMatch !== "boolean") {
+        return res.status(400).json({ message: "isGoodMatch (boolean) is required" });
+      }
+      const feedback = await storage.createGrantFeedback({
+        grantId: parseInt(req.params.id),
+        isGoodMatch,
+        reason: reason || null,
+      });
+      res.json(feedback);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/grant-sources", async (req, res) => {
+    try {
+      const category = req.query.category as string | undefined;
+      const sources = await storage.getGrantSources(category);
+      res.json(sources);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grant-sources", async (req, res) => {
+    try {
+      const { name, url, category, scraperType } = req.body;
+      if (!name || !url || !category) {
+        return res.status(400).json({ message: "name, url, and category are required" });
+      }
+      const source = await storage.createGrantSource({
+        name,
+        url,
+        category,
+        scraperType: scraperType || "web_search",
+      });
+      res.json(source);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/grant-sources/:id", async (req, res) => {
+    try {
+      await storage.deleteGrantSource(parseInt(req.params.id));
+      res.json({ success: true });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

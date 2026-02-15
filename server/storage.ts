@@ -1,10 +1,12 @@
 import { db } from "./db";
 import {
-  nonprofits, grants, documents, applications,
+  nonprofits, grants, documents, applications, grantFeedback, grantSources,
   type Nonprofit, type InsertNonprofit,
   type Grant, type InsertGrant,
   type Document, type InsertDocument,
   type Application, type InsertApplication,
+  type GrantFeedback, type InsertGrantFeedback,
+  type GrantSource, type InsertGrantSource,
 } from "@shared/schema";
 import { eq, desc, gte, sql, and } from "drizzle-orm";
 
@@ -31,6 +33,14 @@ export interface IStorage {
   getApplication(id: number): Promise<(Application & { grant?: Grant }) | undefined>;
   createApplication(data: InsertApplication): Promise<Application>;
   updateApplication(id: number, data: Partial<InsertApplication>): Promise<Application>;
+
+  getGrantFeedback(grantId: number): Promise<GrantFeedback[]>;
+  createGrantFeedback(data: InsertGrantFeedback): Promise<GrantFeedback>;
+
+  getGrantSources(category?: string): Promise<GrantSource[]>;
+  createGrantSource(data: InsertGrantSource): Promise<GrantSource>;
+  updateGrantSource(id: number, data: Partial<InsertGrantSource>): Promise<GrantSource>;
+  deleteGrantSource(id: number): Promise<void>;
 
   getDashboardStats(): Promise<{
     newGrantsThisWeek: number;
@@ -138,6 +148,36 @@ export class DatabaseStorage implements IStorage {
   async updateApplication(id: number, data: Partial<InsertApplication>): Promise<Application> {
     const [result] = await db.update(applications).set(data).where(eq(applications.id, id)).returning();
     return result;
+  }
+
+  async getGrantFeedback(grantId: number): Promise<GrantFeedback[]> {
+    return db.select().from(grantFeedback).where(eq(grantFeedback.grantId, grantId)).orderBy(desc(grantFeedback.createdAt));
+  }
+
+  async createGrantFeedback(data: InsertGrantFeedback): Promise<GrantFeedback> {
+    const [result] = await db.insert(grantFeedback).values(data).returning();
+    return result;
+  }
+
+  async getGrantSources(category?: string): Promise<GrantSource[]> {
+    if (category) {
+      return db.select().from(grantSources).where(eq(grantSources.category, category)).orderBy(grantSources.name);
+    }
+    return db.select().from(grantSources).orderBy(grantSources.name);
+  }
+
+  async createGrantSource(data: InsertGrantSource): Promise<GrantSource> {
+    const [result] = await db.insert(grantSources).values(data).returning();
+    return result;
+  }
+
+  async updateGrantSource(id: number, data: Partial<InsertGrantSource>): Promise<GrantSource> {
+    const [result] = await db.update(grantSources).set(data).where(eq(grantSources.id, id)).returning();
+    return result;
+  }
+
+  async deleteGrantSource(id: number): Promise<void> {
+    await db.delete(grantSources).where(eq(grantSources.id, id));
   }
 
   async getDashboardStats() {

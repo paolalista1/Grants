@@ -79,12 +79,48 @@ export const grants = pgTable("grants", {
   matchScore: integer("match_score"),
   matchCategory: text("match_category"),
   matchRationale: text("match_rationale"),
+  scoreBreakdown: jsonb("score_breakdown").$type<{
+    mission: number;
+    missionReason: string;
+    keywords: number;
+    matchedKeywords: string[];
+    geography: number;
+    geoReason: string;
+    fundingFit: number;
+    fundingReason: string;
+    successProbability: number;
+    probabilityReason: string;
+  }>(),
+  geographicScope: text("geographic_scope"),
+  statesEligible: text("states_eligible").array(),
+  grantType: text("grant_type"),
+  applicationUrl: text("application_url"),
   source: text("source").default("manual"),
   grantsGovId: text("grants_gov_id"),
   opportunityNumber: text("opportunity_number"),
   agencyCode: text("agency_code"),
   status: text("status").default("discovered"),
   discoveredDate: timestamp("discovered_date").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const grantFeedback = pgTable("grant_feedback", {
+  id: serial("id").primaryKey(),
+  grantId: integer("grant_id").references(() => grants.id, { onDelete: "cascade" }).notNull(),
+  isGoodMatch: boolean("is_good_match").notNull(),
+  reason: text("reason"),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const grantSources = pgTable("grant_sources", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  category: text("category").notNull(),
+  scraperType: text("scraper_type").default("web_search"),
+  enabled: boolean("enabled").default(true),
+  lastScraped: timestamp("last_scraped"),
+  status: text("status").default("active"),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 
 export const applications = pgTable("applications", {
@@ -105,6 +141,8 @@ export const insertNonprofitSchema = createInsertSchema(nonprofits).omit({ id: t
 export const insertDocumentSchema = createInsertSchema(documents).omit({ id: true, uploadedAt: true });
 export const insertGrantSchema = createInsertSchema(grants).omit({ id: true, discoveredDate: true });
 export const insertApplicationSchema = createInsertSchema(applications).omit({ id: true, createdAt: true });
+export const insertGrantFeedbackSchema = createInsertSchema(grantFeedback).omit({ id: true, createdAt: true });
+export const insertGrantSourceSchema = createInsertSchema(grantSources).omit({ id: true, createdAt: true });
 
 export type Nonprofit = typeof nonprofits.$inferSelect;
 export type InsertNonprofit = z.infer<typeof insertNonprofitSchema>;
@@ -114,3 +152,7 @@ export type Grant = typeof grants.$inferSelect;
 export type InsertGrant = z.infer<typeof insertGrantSchema>;
 export type Application = typeof applications.$inferSelect;
 export type InsertApplication = z.infer<typeof insertApplicationSchema>;
+export type GrantFeedback = typeof grantFeedback.$inferSelect;
+export type InsertGrantFeedback = z.infer<typeof insertGrantFeedbackSchema>;
+export type GrantSource = typeof grantSources.$inferSelect;
+export type InsertGrantSource = z.infer<typeof insertGrantSourceSchema>;

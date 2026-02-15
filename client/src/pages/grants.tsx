@@ -12,6 +12,7 @@ import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Search,
   Filter,
@@ -25,6 +26,13 @@ import {
   RefreshCw,
   Sparkles,
   Info,
+  ThumbsUp,
+  ThumbsDown,
+  Target,
+  Tag,
+  MapPin,
+  TrendingUp,
+  BarChart3,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import {
@@ -126,6 +134,203 @@ function GrantCard({
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+function ScoreBar({ label, score, maxScore, icon: Icon, reason }: { label: string; score: number; maxScore: number; icon: any; reason?: string }) {
+  const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+  return (
+    <div className="space-y-1" data-testid={`score-bar-${label.toLowerCase().replace(/\s/g, "-")}`}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Icon className="w-3 h-3 text-muted-foreground" />
+          <span className="text-xs font-medium">{label}</span>
+        </div>
+        <span className="text-xs text-muted-foreground">{score}/{maxScore}</span>
+      </div>
+      <div className="h-1.5 bg-muted rounded-full overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all ${pct >= 75 ? "bg-green-600 dark:bg-green-500" : pct >= 50 ? "bg-yellow-600 dark:bg-yellow-500" : pct >= 25 ? "bg-orange-600 dark:bg-orange-500" : "bg-red-500 dark:bg-red-400"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      {reason && (
+        <p className="text-[10px] text-muted-foreground leading-tight">{reason}</p>
+      )}
+    </div>
+  );
+}
+
+function GrantDetailContent({ grant, onGenerate, generatingApps }: { grant: Grant; onGenerate: () => void; generatingApps: boolean }) {
+  const { toast } = useToast();
+  const match = getMatchCategory(grant.matchScore);
+  const breakdown = grant.scoreBreakdown as any;
+
+  const feedbackMutation = useMutation({
+    mutationFn: async ({ isGoodMatch }: { isGoodMatch: boolean }) => {
+      const res = await apiRequest("POST", `/api/grants/${grant.id}/feedback`, { isGoodMatch });
+      return res.json();
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/grants", grant.id, "feedback"] });
+      toast({
+        title: variables.isGoodMatch ? "Marked as good match" : "Marked as poor match",
+        description: "Thanks for the feedback! This helps improve future matching.",
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{grant.title}</DialogTitle>
+        <DialogDescription>{grant.funder}</DialogDescription>
+      </DialogHeader>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            {grant.matchScore != null && (
+              <Badge variant="secondary">
+                <span className={`inline-block w-2 h-2 rounded-full mr-1.5 ${match.color}`} />
+                {grant.matchScore}% — {match.label}
+              </Badge>
+            )}
+            {grant.funderType && <Badge variant="outline">{grant.funderType}</Badge>}
+            {grant.source && grant.source !== "manual" && (
+              <Badge variant="outline" className="text-xs">
+                {grant.source === "grants.gov" ? "Grants.gov" : grant.source === "web" ? "Private/Corporate" : grant.source}
+              </Badge>
+            )}
+            {grant.opportunityNumber && (
+              <span className="text-xs text-muted-foreground">
+                #{grant.opportunityNumber}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => feedbackMutation.mutate({ isGoodMatch: true })}
+                  disabled={feedbackMutation.isPending}
+                  data-testid="button-feedback-good"
+                >
+                  <ThumbsUp className="w-4 h-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Good match</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => feedbackMutation.mutate({ isGoodMatch: false })}
+                  disabled={feedbackMutation.isPending}
+                  data-testid="button-feedback-bad"
+                >
+                  <ThumbsDown className="w-4 h-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Poor match</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+
+        {breakdown && (
+          <div className="border rounded-md p-3 space-y-3" data-testid="score-breakdown-section">
+            <div className="flex items-center gap-1.5">
+              <BarChart3 className="w-3.5 h-3.5 text-primary" />
+              <p className="text-xs font-medium">Score Breakdown</p>
+            </div>
+            <ScoreBar label="Mission Alignment" score={breakdown.mission ?? 0} maxScore={40} icon={Target} reason={breakdown.missionReason} />
+            <ScoreBar label="Keyword Match" score={breakdown.keywords ?? 0} maxScore={20} icon={Tag} reason={breakdown.matchedKeywords?.length > 0 ? `Matched: ${breakdown.matchedKeywords.slice(0, 6).join(", ")}${breakdown.matchedKeywords.length > 6 ? ` +${breakdown.matchedKeywords.length - 6}` : ""}` : undefined} />
+            <ScoreBar label="Geographic Fit" score={breakdown.geography ?? 0} maxScore={15} icon={MapPin} reason={breakdown.geoReason} />
+            <ScoreBar label="Funding Fit" score={breakdown.fundingFit ?? 0} maxScore={15} icon={DollarSign} reason={breakdown.fundingReason} />
+            <ScoreBar label="Success Probability" score={breakdown.successProbability ?? 0} maxScore={10} icon={TrendingUp} reason={breakdown.probabilityReason} />
+          </div>
+        )}
+
+        {(grant.matchRationale || breakdown) && (
+          <div className="border rounded-md p-3 space-y-1">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-primary" />
+              <p className="text-xs font-medium">Why This Matched</p>
+            </div>
+            <p className="text-sm text-muted-foreground leading-relaxed" data-testid="text-match-rationale">
+              {grant.matchRationale || (breakdown ? [
+                breakdown.missionReason,
+                breakdown.geoReason,
+                breakdown.fundingReason,
+              ].filter(Boolean).join(" ") || "Score breakdown available above." : "")}
+            </p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-4">
+          <div className="flex items-center gap-2">
+            <DollarSign className="w-4 h-4 text-muted-foreground" />
+            <div>
+              <p className="text-xs text-muted-foreground">Amount</p>
+              <p className="text-sm font-medium">{formatAmountRange(grant.amountMin, grant.amountMax)}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-muted-foreground" />
+            <div>
+              <p className="text-xs text-muted-foreground">Deadline</p>
+              <p className="text-sm font-medium">
+                {grant.deadline ? new Date(grant.deadline).toLocaleDateString() : "Rolling"}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {grant.description && (
+          <div>
+            <p className="text-xs text-muted-foreground mb-1">Description</p>
+            <p className="text-sm leading-relaxed">{grant.description}</p>
+          </div>
+        )}
+
+        {grant.eligibility && (
+          <div>
+            <p className="text-xs text-muted-foreground mb-1">Eligibility</p>
+            <p className="text-sm leading-relaxed">{grant.eligibility}</p>
+          </div>
+        )}
+
+        {grant.focusAreas && grant.focusAreas.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {grant.focusAreas.map((a) => (
+              <Badge key={a} variant="outline" className="text-xs">{a}</Badge>
+            ))}
+          </div>
+        )}
+      </div>
+      <DialogFooter className="gap-2">
+        {(grant.applicationUrl || grant.url) && (
+          <Button variant="outline" size="sm" onClick={() => window.open((grant as any).applicationUrl || grant.url!, "_blank")} data-testid="button-open-grant-url">
+            <ExternalLink className="w-3 h-3 mr-1.5" />
+            {grant.source === "grants.gov" ? "View on Grants.gov" : grant.source === "web" ? "View Grant Page" : "View Source"}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          onClick={onGenerate}
+          disabled={generatingApps}
+          data-testid="button-generate-single"
+        >
+          <FileText className="w-3 h-3 mr-1.5" />
+          Generate Application
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
@@ -629,106 +834,14 @@ export default function Grants() {
       <Dialog open={!!detailGrant} onOpenChange={() => setDetailGrant(null)}>
         <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           {detailGrant && (
-            <>
-              <DialogHeader>
-                <DialogTitle>{detailGrant.title}</DialogTitle>
-                <DialogDescription>{detailGrant.funder}</DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 flex-wrap">
-                  {detailGrant.matchScore != null && (
-                    <Badge variant="secondary">
-                      <span className={`inline-block w-2 h-2 rounded-full mr-1.5 ${getMatchCategory(detailGrant.matchScore).color}`} />
-                      {detailGrant.matchScore}% — {getMatchCategory(detailGrant.matchScore).label}
-                    </Badge>
-                  )}
-                  {detailGrant.funderType && <Badge variant="outline">{detailGrant.funderType}</Badge>}
-                  {detailGrant.source && detailGrant.source !== "manual" && (
-                    <Badge variant="outline" className="text-xs">
-                      {detailGrant.source === "grants.gov" ? "Grants.gov" : detailGrant.source === "web" ? "Private/Corporate" : detailGrant.source}
-                    </Badge>
-                  )}
-                  {detailGrant.opportunityNumber && (
-                    <span className="text-xs text-muted-foreground">
-                      #{detailGrant.opportunityNumber}
-                    </span>
-                  )}
-                </div>
-
-                {detailGrant.matchRationale && (
-                  <div className="border rounded-md p-3 space-y-1">
-                    <div className="flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-primary" />
-                      <p className="text-xs font-medium">Why This Matched</p>
-                    </div>
-                    <p className="text-sm text-muted-foreground leading-relaxed" data-testid="text-match-rationale">
-                      {detailGrant.matchRationale}
-                    </p>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex items-center gap-2">
-                    <DollarSign className="w-4 h-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Amount</p>
-                      <p className="text-sm font-medium">{formatAmountRange(detailGrant.amountMin, detailGrant.amountMax)}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Deadline</p>
-                      <p className="text-sm font-medium">
-                        {detailGrant.deadline ? new Date(detailGrant.deadline).toLocaleDateString() : "Rolling"}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {detailGrant.description && (
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Description</p>
-                    <p className="text-sm leading-relaxed">{detailGrant.description}</p>
-                  </div>
-                )}
-
-                {detailGrant.eligibility && (
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Eligibility</p>
-                    <p className="text-sm leading-relaxed">{detailGrant.eligibility}</p>
-                  </div>
-                )}
-
-                {detailGrant.focusAreas && detailGrant.focusAreas.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {detailGrant.focusAreas.map((a) => (
-                      <Badge key={a} variant="outline" className="text-xs">{a}</Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <DialogFooter className="gap-2">
-                {detailGrant.url && (
-                  <Button variant="outline" size="sm" onClick={() => window.open(detailGrant.url!, "_blank")} data-testid="button-open-grant-url">
-                    <ExternalLink className="w-3 h-3 mr-1.5" />
-                    {detailGrant.source === "grants.gov" ? "View on Grants.gov" : detailGrant.source === "web" ? "View Grant Page" : "View Source"}
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    generateMutation.mutate([detailGrant.id]);
-                    setDetailGrant(null);
-                  }}
-                  disabled={generatingApps}
-                  data-testid="button-generate-single"
-                >
-                  <FileText className="w-3 h-3 mr-1.5" />
-                  Generate Application
-                </Button>
-              </DialogFooter>
-            </>
+            <GrantDetailContent
+              grant={detailGrant}
+              onGenerate={() => {
+                generateMutation.mutate([detailGrant.id]);
+                setDetailGrant(null);
+              }}
+              generatingApps={generatingApps}
+            />
           )}
         </DialogContent>
       </Dialog>

@@ -1,0 +1,344 @@
+REPLIT IMPROVEMENT PROMPT:
+The grant discovery and matching system needs a major upgrade. Currently it's only searching a few sources and returning poor matches. Fix this with a comprehensive approach:
+PROBLEM 1: LIMITED GRANT SOURCES
+Expand the scraper system to cover ALL major free grant databases:
+Government Sources:
+
+Grants.gov (already implemented - keep this)
+USA Spending (federal contract/grant data)
+State-level grant portals (each state has one - create a master list of all 50 state URLs)
+County/municipal grant programs (focus on major cities first)
+
+Foundation Databases:
+
+Candid/Foundation Directory (free listings only)
+GrantWatch (scrape their free preview data)
+Instrumentl free tier
+Chronicle of Philanthropy grant listings
+Foundation Center 990 finder (foundations are required to publish this)
+
+Corporate Giving:
+
+Create a curated list of Fortune 500 companies with grant programs
+Scrape their corporate social responsibility / community giving pages
+Common URLs: company.com/community, company.com/foundation, company.com/grants
+Examples: Walmart Foundation, Target, Google.org, Microsoft Philanthropies, Bank of America, Wells Fargo
+
+Community Foundations:
+
+National directory of 700+ community foundations (geography-based)
+Each serves specific counties/regions
+Scrape based on nonprofit's service area
+Example: Silicon Valley Community Foundation, NYC Community Trust, etc.
+
+Specialty Databases:
+
+Environmental grants: EPA, NOAA, state DNR sites
+Arts grants: NEA, state arts councils
+Education grants: Dept of Education, private education foundations
+Health grants: NIH (if relevant), health conversion foundations
+
+Aggregator Sites:
+
+GrantSpace (free resources)
+NonprofitReady grant listings
+Local nonprofit support organizations (United Way chapters often list grants)
+
+IMPLEMENTATION:
+
+Create a scrape_sources database table with: name, URL, scraper_type, category, last_scraped, status
+Build modular scrapers (one scraper class per source type, not hardcoded)
+User can add custom sources via admin panel: "Add Grant Source" with URL input
+System attempts to auto-detect structure and scrape, or user can map fields manually
+
+
+PROBLEM 2: POOR MATCHING ALGORITHM
+The current keyword matching is too simplistic. Implement a multi-factor scoring system:
+MATCHING ALGORITHM V2:
+Step 1: Hard Filters (Eliminate obvious mismatches)
+javascriptfunction applyHardFilters(grant, nonprofitProfile) {
+  // Geographic mismatch
+  if (grant.geographic_restrictions && !matchesGeography(grant, nonprofitProfile)) {
+    return false; // Don't even score it
+  }
+  
+  // Budget requirements
+  if (grant.requires_min_budget && nonprofitProfile.annual_budget < grant.requires_min_budget) {
+    return false;
+  }
+  
+  if (grant.requires_max_budget && nonprofitProfile.annual_budget > grant.requires_max_budget) {
+    return false;
+  }
+  
+  // Eligibility (501c3, years operating, etc.)
+  if (!meetsEligibility(grant, nonprofitProfile)) {
+    return false;
+  }
+  
+  // Excluded keywords (user specified to avoid)
+  if (containsExcludedKeywords(grant.description, nonprofitProfile.excluded_keywords)) {
+    return false;
+  }
+  
+  return true; // Passed hard filters, continue to scoring
+}
+Step 2: Intelligent Scoring (0-100 points)
+Mission Alignment (40 points) - USE CLAUDE API:
+javascriptasync function scoreMissionAlignment(grant, nonprofitProfile) {
+  const prompt = `
+  On a scale of 0-40, how well does this grant align with this nonprofit's mission?
+  
+  NONPROFIT MISSION: ${nonprofitProfile.mission}
+  NONPROFIT FOCUS AREAS: ${nonprofitProfile.focus_areas.join(', ')}
+  NONPROFIT PROGRAMS: ${nonprofitProfile.programs.map(p => p.description).join('; ')}
+  
+  GRANT TITLE: ${grant.title}
+  GRANT FUNDER: ${grant.funder}
+  GRANT DESCRIPTION: ${grant.description}
+  GRANT FOCUS AREAS: ${grant.focus_areas}
+  
+  Consider:
+  - Do they serve the same population? (youth, seniors, homeless, etc.)
+  - Do they address the same issues? (education, health, environment, etc.)
+  - Would this grant fund the nonprofit's actual work or is it tangential?
+  - Is the funder's approach aligned with the nonprofit's values?
+  
+  Respond with ONLY a JSON object:
+  {
+    "score": 35,
+    "reasoning": "Strong alignment - both focus on STEM education for underserved youth in urban areas"
+  }
+  `;
+  
+  const response = await callClaudeAPI(prompt);
+  return response.score;
+}
+Keyword Density (20 points) - SMART KEYWORD MATCHING:
+javascriptfunction scoreKeywordMatch(grant, nonprofitProfile) {
+  // Extract important keywords from nonprofit profile
+  const nonprofitKeywords = extractKeywords(nonprofitProfile);
+  
+  // Extract keywords from grant
+  const grantKeywords = extractKeywords(grant);
+  
+  // Count overlapping keywords (weighted by importance)
+  let score = 0;
+  let matches = [];
+  
+  nonprofitKeywords.forEach(npKeyword => {
+    grantKeywords.forEach(grantKeyword => {
+      // Exact match
+      if (npKeyword.toLowerCase() === grantKeyword.toLowerCase()) {
+        score += 2;
+        matches.push(npKeyword);
+      }
+      // Semantic match (stem words: "education" matches "educational")
+      else if (areSemanticallyRelated(npKeyword, grantKeyword)) {
+        score += 1;
+        matches.push(`${npKeyword} ~ ${grantKeyword}`);
+      }
+    });
+  });
+  
+  // Cap at 20 points
+  return {
+    score: Math.min(score, 20),
+    matched_keywords: matches
+  };
+}
+
+function extractKeywords(entity) {
+  // Combine all text fields
+  const text = JSON.stringify(entity).toLowerCase();
+  
+  // Common grant-related keywords to look for
+  const importantTerms = [
+    'education', 'health', 'environment', 'youth', 'seniors', 'housing',
+    'food security', 'mental health', 'STEM', 'arts', 'literacy',
+    'job training', 'workforce development', 'community development',
+    'capacity building', 'operating support', 'capital campaign',
+    'program support', 'general operating', 'project grant'
+  ];
+  
+  return importantTerms.filter(term => text.includes(term));
+}
+Geographic Fit (15 points):
+javascriptfunction scoreGeography(grant, nonprofitProfile) {
+  // National grant, nonprofit anywhere = 15 points
+  if (grant.geographic_scope === 'national') return 15;
+  
+  // Exact state match = 15 points
+  if (grant.states_eligible?.includes(nonprofitProfile.state)) return 15;
+  
+  // Regional match (e.g., "Southeast" and nonprofit in FL) = 12 points
+  if (grant.region && nonprofitProfile.region === grant.region) return 12;
+  
+  // Same county = 15 points (local grants)
+  if (grant.county && grant.county === nonprofitProfile.county) return 15;
+  
+  // Adjacent state = 8 points
+  if (isAdjacentState(grant.states_eligible, nonprofitProfile.state)) return 8;
+  
+  return 0;
+}
+Funding Amount Fit (15 points):
+javascriptfunction scoreFundingFit(grant, nonprofitProfile) {
+  const grantAvg = (grant.amount_min + grant.amount_max) / 2;
+  const nonprofitPreferredMin = nonprofitProfile.preferred_grant_min || 0;
+  const nonprofitPreferredMax = nonprofitProfile.preferred_grant_max || Infinity;
+  
+  // Grant average falls in nonprofit's preferred range = 15 points
+  if (grantAvg >= nonprofitPreferredMin && grantAvg <= nonprofitPreferredMax) {
+    return 15;
+  }
+  
+  // Grant is too small (less than half of preferred min) = 5 points
+  if (grantAvg < nonprofitPreferredMin * 0.5) return 5;
+  
+  // Grant is too large (more than 2x preferred max) = 5 points
+  if (grantAvg > nonprofitPreferredMax * 2) return 5;
+  
+  // Close but not perfect = 10 points
+  return 10;
+}
+Competition Level / Success Probability (10 points):
+javascriptfunction scoreSuccessProbability(grant, nonprofitProfile) {
+  let score = 10; // Start optimistic
+  
+  // Very large grants (>$500k) are highly competitive
+  if (grant.amount_max > 500000) score -= 3;
+  
+  // Federal grants are ultra-competitive
+  if (grant.funder_type === 'federal') score -= 2;
+  
+  // Local/community foundation grants less competitive
+  if (grant.funder_type === 'community_foundation') score += 2;
+  
+  // Niche grants (very specific criteria) less competitive
+  if (grant.eligibility_requirements?.length > 5) score += 2;
+  
+  // If nonprofit has won from this funder before, boost score
+  if (nonprofitProfile.past_funders?.includes(grant.funder)) score += 3;
+  
+  return Math.min(Math.max(score, 0), 10); // Keep between 0-10
+}
+TOTAL SCORE CALCULATION:
+javascriptasync function calculateMatchScore(grant, nonprofitProfile) {
+  // First apply hard filters
+  if (!applyHardFilters(grant, nonprofitProfile)) {
+    return { score: 0, reason: 'Failed eligibility requirements' };
+  }
+  
+  // Calculate each component
+  const missionScore = await scoreMissionAlignment(grant, nonprofitProfile); // 40 pts
+  const keywordScore = scoreKeywordMatch(grant, nonprofitProfile); // 20 pts
+  const geoScore = scoreGeography(grant, nonprofitProfile); // 15 pts
+  const fundingScore = scoreFundingFit(grant, nonprofitProfile); // 15 pts
+  const probabilityScore = scoreSuccessProbability(grant, nonprofitProfile); // 10 pts
+  
+  const totalScore = missionScore + keywordScore.score + geoScore + fundingScore + probabilityScore;
+  
+  return {
+    score: totalScore,
+    breakdown: {
+      mission: missionScore,
+      keywords: keywordScore.score,
+      matched_keywords: keywordScore.matched_keywords,
+      geography: geoScore,
+      funding_fit: fundingScore,
+      success_probability: probabilityScore
+    }
+  };
+}
+
+PROBLEM 3: BETTER DATA EXTRACTION FROM GRANT PAGES
+When scraping grant pages, extract more structured data:
+javascriptasync function scrapeGrantDetails(url) {
+  // Use Claude API to extract structured data from messy grant pages
+  
+  const pageHTML = await fetchPage(url);
+  
+  const prompt = `
+  Extract grant information from this webpage HTML. Return ONLY valid JSON.
+  
+  HTML:
+  ${pageHTML}
+  
+  Extract:
+  {
+    "title": "Grant program name",
+    "funder": "Organization offering the grant",
+    "amount_min": 10000,
+    "amount_max": 50000,
+    "deadline": "2025-03-15",
+    "focus_areas": ["education", "youth", "STEM"],
+    "geographic_scope": "national" | "state" | "regional" | "local",
+    "states_eligible": ["CA", "OR", "WA"],
+    "eligibility_requirements": ["Must be 501c3", "Must serve youth", "Minimum 3 years operating"],
+    "application_url": "Direct link to application",
+    "description": "What this grant funds",
+    "funder_type": "foundation" | "corporate" | "government" | "community_foundation",
+    "grant_type": "operating" | "project" | "capital" | "capacity_building"
+  }
+  
+  If information is not found, use null. Be accurate.
+  `;
+  
+  const response = await callClaudeAPI(prompt);
+  return JSON.parse(response);
+}
+```
+
+---
+
+**PROBLEM 4: USER FEEDBACK LOOP**
+
+Let users improve the matching algorithm:
+
+**Add to Grant Detail Page:**
+- "Is this a good match?" (thumbs up/down)
+- "Why not?" (dropdown: wrong geography, wrong focus area, wrong funding size, not eligible, other)
+- Store this feedback in database
+- Use it to refine matching weights over time
+
+**Learn from user behavior:**
+- Track which grants user marks as "interested" vs "dismiss"
+- If user consistently dismisses grants tagged "environment" → lower weight for environmental grants
+- If user consistently pursues grants from community foundations → boost those
+
+---
+
+**IMPLEMENTATION PRIORITY:**
+
+**Week 1:** 
+- Add 20+ new scraper sources (focus on most comprehensive free databases)
+- Implement hard filters (eliminate obvious mismatches)
+
+**Week 2:**
+- Build new scoring algorithm with Claude API for mission alignment
+- Add keyword matching with semantic similarity
+- Display match score breakdown to user (so they understand WHY it's a match)
+
+**Week 3:**
+- Add user feedback mechanism
+- Refine algorithm based on real usage
+- A/B test: show user old matches vs new matches, see which they prefer
+
+---
+
+**KEY INSIGHT:**
+
+The matching algorithm should be CONSERVATIVE at first (only show 80+ matches). Better to miss some grants than to waste user's time with bad matches. As the user provides feedback ("this IS a good match even though score was 75"), the system learns and can lower the threshold.
+
+**Display match reasoning to user:**
+```
+Match Score: 87 (Strong Match)
+
+Why this is a good fit:
+✓ Mission alignment: Both focus on youth STEM education (38/40)
+✓ Geographic fit: Grant funds your state (15/15)  
+✓ Funding size: $25k-$75k aligns with your needs (14/15)
+✓ Keywords matched: STEM, education, underserved, hands-on learning
+⚠ Competitive: Federal grant with likely many applicants (6/10)
+This transparency builds trust and helps user understand the system.
