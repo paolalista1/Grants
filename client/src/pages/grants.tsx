@@ -487,7 +487,7 @@ export default function Grants() {
 
   const hiddenLowScoreCount = useMemo(() => {
     if (!grants) return 0;
-    return grants.filter(g => g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 40).length;
+    return grants.filter(g => g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 25).length;
   }, [grants]);
 
   const filtered = useMemo(() => {
@@ -495,7 +495,7 @@ export default function Grants() {
     return grants.filter((g) => {
       if (search && !g.title.toLowerCase().includes(search.toLowerCase()) && !g.funder.toLowerCase().includes(search.toLowerCase())) return false;
       if (g.matchScore !== null && g.matchScore !== undefined && g.matchScore < minScore[0]) return false;
-      if (!showLowScores && g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 40) return false;
+      if (!showLowScores && g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 25) return false;
       if (selectedAreas.length > 0 && (!g.focusAreas || !g.focusAreas.some((a) => selectedAreas.includes(a)))) return false;
       if (funderType !== "all" && g.funderType !== funderType) return false;
       if (sourceType !== "all") {

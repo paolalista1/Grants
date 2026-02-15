@@ -869,9 +869,16 @@ function matchTermInText(term: string, text: string): "exact" | "partial" | "non
   const termLower = term.toLowerCase();
   if (text.includes(termLower)) return "exact";
   const words = termLower.split(/\s+/).filter(w => isSubstantiveWord(w));
-  if (words.length > 0) {
-    const matched = words.filter(w => text.includes(w));
-    if (matched.length >= Math.ceil(words.length * 0.6)) return "partial";
+  if (words.length >= 2) {
+    const allSubstantiveMatch = words.every(w => text.includes(w));
+    if (allSubstantiveMatch) return "exact";
+    const matchedWords = words.filter(w => text.includes(w));
+    const matchedSpecific = matchedWords.filter(w => isSpecificWord(w));
+    if (matchedSpecific.length >= 1) return "partial";
+    if (words.length >= 3 && matchedWords.length >= Math.ceil(words.length * 0.6)) return "partial";
+  }
+  if (words.length === 1) {
+    if (text.includes(words[0])) return "exact";
   }
   return "none";
 }
@@ -1185,8 +1192,12 @@ async function calculateMultiFactorScore(
 
   let missionResult: { score: number; reason: string };
   if (skipAI) {
-    const quickScore = Math.min(40, Math.round(keywordResult.score * 2));
-    missionResult = { score: quickScore, reason: `Estimated from keyword overlap (${keywordResult.matchedKeywords.length} matches)` };
+    const primaryMatchCount = keywordResult.primaryMatches.length;
+    const hasPrimary = primaryMatchCount > 0;
+    const quickScore = hasPrimary
+      ? Math.min(40, 15 + Math.round(keywordResult.score * 1.5))
+      : Math.min(30, Math.round(keywordResult.score * 1.2));
+    missionResult = { score: quickScore, reason: `Estimated from keyword overlap (${keywordResult.matchedKeywords.length} matches, ${primaryMatchCount} primary)` };
   } else {
     missionResult = await scoreMissionAlignment(grant, nonprofit);
   }
@@ -1195,16 +1206,25 @@ async function calculateMultiFactorScore(
   let primaryGated = false;
 
   if (hasPrimaryKeywords && !hasPrimaryMatch) {
+    const hasAnyKeywordMatch = keywordResult.matchedKeywords.length > 0;
     if (specificityLevel === "niche") {
-      totalScore = Math.min(totalScore, 15);
+      if (hasAnyKeywordMatch) {
+        totalScore = Math.min(totalScore, 45);
+      } else {
+        totalScore = Math.min(totalScore, 20);
+      }
       primaryGated = true;
     } else if (specificityLevel === "moderate") {
-      totalScore = Math.min(totalScore, 30);
+      if (hasAnyKeywordMatch) {
+        totalScore = Math.min(totalScore, 55);
+      } else {
+        totalScore = Math.min(totalScore, 30);
+      }
       primaryGated = true;
     }
   }
 
-  if (missionResult.score < 10 && keywordResult.score < 5) {
+  if (missionResult.score < 5 && keywordResult.score < 3) {
     totalScore = Math.min(totalScore, 20);
   }
 
@@ -1344,6 +1364,21 @@ async function fetchGrantDetail(opportunityId: string): Promise<GrantsGovOpportu
 
 function isSubstantiveWord(word: string): boolean {
   return word.length > 3 && !STOPWORDS.has(word.toLowerCase());
+}
+
+const GENERIC_GRANT_WORDS = new Set([
+  "safety", "education", "program", "programs", "community", "training",
+  "research", "development", "grant", "grants", "funding", "support",
+  "service", "services", "health", "public", "national", "state",
+  "prevention", "awareness", "outreach", "advocacy", "policy",
+  "management", "project", "initiative", "planning", "capacity",
+  "building", "conservation", "environmental", "youth", "family",
+  "families", "children", "compliance", "enforcement", "protection",
+  "reform", "engagement", "leadership", "summit", "formation"
+]);
+
+function isSpecificWord(word: string): boolean {
+  return isSubstantiveWord(word) && !GENERIC_GRANT_WORDS.has(word.toLowerCase());
 }
 
 function parseGrantsGovDate(dateStr: string): Date | null {
@@ -1544,6 +1579,7 @@ Return ONLY a JSON array:
 interface RelevantSource {
   name: string;
   searchQuery: string;
+  url?: string;
   category: "foundation" | "corporate" | "government" | "community";
 }
 
@@ -1572,7 +1608,8 @@ ${profileSummary}
 For each source, provide:
 1. The exact name of the foundation/corporation/agency
 2. A Google search query that would find their grant programs
-3. Category: "foundation", "corporate", "government", or "community"
+3. The URL of their grants/giving page (if known, otherwise null)
+4. Category: "foundation", "corporate", "government", or "community"
 
 Generate 15-30 sources. Prioritize:
 - Foundations known to fund their specific sector
@@ -1582,7 +1619,7 @@ Generate 15-30 sources. Prioritize:
 - Industry-specific grant programs
 
 Return ONLY a JSON array:
-[{"name": "Example Foundation", "searchQuery": "Example Foundation grant program nonprofit", "category": "foundation"}, ...]`
+[{"name": "Example Foundation", "searchQuery": "Example Foundation grant program nonprofit", "url": "https://example.org/grants", "category": "foundation"}, ...]`
       }],
     });
 
@@ -1597,6 +1634,7 @@ Return ONLY a JSON array:
           .map((s: any) => ({
             name: s.name,
             searchQuery: s.searchQuery,
+            url: s.url || undefined,
             category: (["foundation", "corporate", "government", "community"].includes(s.category) ? s.category : "foundation") as RelevantSource["category"],
           }))
           .slice(0, 30);
@@ -2368,31 +2406,45 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       const allWebResults: Array<{title: string; url: string; snippet: string}> = [];
       const seenUrls = new Set<string>();
 
-      const allWebQueryStrings: string[] = webQueries.map(q => q.query);
-
       for (const src of curatedSources) {
         if (src.enabled && src.url) {
-          allWebQueryStrings.push(`${src.name} grant program nonprofit`);
+          const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
+          if (!seenUrls.has(normalizedUrl)) {
+            seenUrls.add(normalizedUrl);
+            allWebResults.push({ title: src.name, url: src.url, snippet: `Grant source: ${src.name} (${src.category || "unknown"})` });
+          }
         }
       }
+
+      for (const src of aiSources) {
+        if (src.url) {
+          const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
+          if (!seenUrls.has(normalizedUrl)) {
+            seenUrls.add(normalizedUrl);
+            allWebResults.push({ title: src.name, url: src.url, snippet: `AI-identified source: ${src.name}` });
+          }
+        }
+      }
+
+      const allWebQueryStrings: string[] = webQueries.map(q => q.query);
       for (const src of aiSources) {
         allWebQueryStrings.push(src.searchQuery);
       }
 
-      const webQueryLimit = allWebQueryStrings.slice(0, 30);
+      const webQueryLimit = allWebQueryStrings.slice(0, 20);
       for (const query of webQueryLimit) {
-        if (allWebResults.length >= 30) break;
-        const remaining = 30 - allWebResults.length;
+        if (allWebResults.length >= 40) break;
+        const remaining = 40 - allWebResults.length;
         const results = await searchWebForGrants(query, Math.min(6, remaining));
         for (const r of results) {
           const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
-          if (!seenUrls.has(normalizedUrl) && allWebResults.length < 30) {
+          if (!seenUrls.has(normalizedUrl) && allWebResults.length < 40) {
             seenUrls.add(normalizedUrl);
             allWebResults.push(r);
           }
         }
       }
-      console.log(`Web search found ${allWebResults.length} unique pages to analyze`);
+      console.log(`Web search found ${allWebResults.length} unique pages to analyze (${curatedSources.filter(s => s.enabled && s.url).length} curated, ${aiSources.filter(s => s.url).length} AI-sourced, rest from web search)`);
 
       console.log("Targeted Discovery Step 5b: Processing federal grant details...");
       const federalGrants: any[] = [];

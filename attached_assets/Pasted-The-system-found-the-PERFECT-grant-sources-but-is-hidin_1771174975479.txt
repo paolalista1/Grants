@@ -1,0 +1,155 @@
+The system found the PERFECT grant sources but is hiding them!
+
+CURRENT STATE:
+- Discovery found: U.S. Coast Guard Boating Safety grants, Florida FWC grants, BoatUS Foundation, etc.
+- These are EXACTLY what a boating safety nonprofit needs
+- But system says "5 low match" and hides all 169 grants
+- User sees: "No grants match your filters"
+
+THIS IS BACKWARDS.
+
+ROOT CAUSE ANALYSIS:
+The query generation and source targeting is now WORKING CORRECTLY (we're hitting the right databases).
+But either:
+1. The scoring algorithm is still marking perfect matches as "low"
+2. The display threshold is set too high
+3. The "low match" label is inverted (good matches labeled as low)
+
+IMMEDIATE FIXES:
+
+---
+
+**FIX 1: SHOW THE "LOW MATCH" GRANTS - They're probably high match!**
+```javascript
+// In the grants display logic, temporarily remove ALL filtering
+// Let's see what those 169 hidden grants actually are
+
+function getGrantsToDisplay(allGrants, userSettings) {
+  // TEMPORARY: Show everything, ignore match scores
+  // We need to see what we're hiding
+  
+  return allGrants.sort((a, b) => b.score - a.score); // Sort by score, show all
+}
+
+// Remove this line:
+// if (grant.score < 40) return; // DON'T HIDE ANYTHING YET
+```
+
+---
+
+**FIX 2: DEBUG THE SCORING**
+
+Add a debug panel that shows:
+- What queries were run
+- What sources were scraped
+- Sample grant titles from each source
+- Their actual scores and why
+```jsx
+<DebugPanel>
+  <h3>Discovery Debug Info:</h3>
+  <div>Queries run: {queries.map(q => q.query).join(', ')}</div>
+  <div>Sources scraped: {sources.join(', ')}</div>
+  
+  <h4>Sample Grants Found:</h4>
+  {allGrants.slice(0, 10).map(grant => (
+    <GrantDebugCard key={grant.id}>
+      <div>Title: {grant.title}</div>
+      <div>Source: {grant.source}</div>
+      <div>Score: {grant.score}</div>
+      <div>Why this score: {grant.score_breakdown}</div>
+      <div>Matched keywords: {grant.matched_keywords?.join(', ')}</div>
+    </GrantDebugCard>
+  ))}
+</DebugPanel>
+```
+
+---
+
+**FIX 3: CHECK IF "LOW MATCH" LABEL IS INVERTED**
+
+The popup says "5 low match" but lists sources like:
+- U.S. Coast Guard Recreational Boating Safety Grant Program
+- Florida Fish and Wildlife Commission Boating Safety Grant Program
+- BoatUS Foundation
+
+These should be HIGHEST match for your org! Something is backwards.
+```javascript
+// Check the discovery results labeling logic:
+function categorizeDiscoveryResults(sources) {
+  // Are we accidentally inverting the labels?
+  
+  const highMatch = sources.filter(s => s.relevance_score > 80);
+  const mediumMatch = sources.filter(s => s.relevance_score > 50 && s.relevance_score <= 80);
+  const lowMatch = sources.filter(s => s.relevance_score <= 50);
+  
+  // VERIFY: Are U.S. Coast Guard and FWC in "highMatch" or "lowMatch"?
+  // If they're in lowMatch, the scoring is inverted
+  
+  console.log('High match sources:', highMatch.map(s => s.name));
+  console.log('Low match sources:', lowMatch.map(s => s.name));
+  
+  // If Coast Guard is in lowMatch, we have a problem
+}
+```
+
+---
+
+**FIX 4: TEMPORARILY DISABLE SCORE THRESHOLD**
+```javascript
+// In grants display:
+const MINIMUM_SCORE_TO_SHOW = 0; // Changed from 40 to 0
+// Show EVERYTHING so we can see what's actually being found
+```
+
+---
+
+**FIX 5: ADD "SHOW ALL" BUTTON**
+
+The UI has "Show Low Matches (169)" - click that and see what shows up!
+
+But also add permanent controls:
+```jsx
+<Controls>
+  <Toggle 
+    label="Show all grants regardless of score" 
+    checked={showAllGrants}
+    onChange={setShowAllGrants}
+  />
+  
+  <Slider 
+    label="Minimum match score to display"
+    min={0}
+    max={100}
+    value={minScore}
+    onChange={setMinScore}
+  />
+  
+  <div>Currently showing: {visibleGrants.length} / {totalGrants.length} grants</div>
+</Controls>
+```
+
+---
+
+**DIAGNOSTIC REQUEST:**
+
+Click "Show Low Matches (169)" and screenshot what actually shows up. I bet those grants are:
+1. Actually high-relevance (Coast Guard boating safety grants)
+2. Scoring low due to a bug
+3. Being hidden incorrectly
+
+The fact that it found U.S. Coast Guard Recreational Boating Safety Grant Program is HUGE - that's exactly what you need!
+
+---
+
+**MY HYPOTHESIS:**
+
+The system is working correctly now in terms of:
+✓ Targeted query generation (searching for boating safety, watercraft, marine education)
+✓ Source identification (found Coast Guard, FWC, BoatUS Foundation)
+✓ Actually scraping the right databases
+
+But there's a bug in ONE of these areas:
+- Scoring algorithm is still too harsh
+- Display threshold is set wrong
+- Label is inverted ("low match" actually means "high match")
+- The grants are being filtered out before scoring
