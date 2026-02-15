@@ -1,0 +1,322 @@
+CRITICAL ISSUE: System only scrapes Grants.gov. This is 5% of available funding.
+
+Community nonprofits get most funding from:
+- Corporate giving programs (40-50%)
+- Private foundations (30-40%)
+- Community foundations (10-20%)
+- Government grants (5-10%)
+
+We're ONLY hitting that last 5-10%. This is why results are thin.
+
+REQUIRED: Add 100+ additional grant sources across all categories.
+
+---
+
+**PHASE 1: CORPORATE GIVING PROGRAMS**
+
+These are the MOST relevant for community nonprofits and completely missing from our system.
+
+Build scrapers for corporate giving pages. Companies publish grant info on:
+- company.com/community
+- company.com/foundation
+- company.com/grants
+- company.com/corporate-responsibility
+- company.com/giving
+
+**OUTDOOR/MARINE COMPANIES (Perfect for boating nonprofit):**
+```javascript
+const OUTDOOR_MARINE_CORPORATE_GRANTS = [
+  // Outdoor retail
+  { name: "REI Co-op Community Fund", url: "https://www.rei.com/stewardship/community" },
+  { name: "Patagonia Environmental Grants", url: "https://www.patagonia.com/how-we-fund/" },
+  { name: "The North Face Explore Fund", url: "https://www.thenorthface.com/about-us/responsibility/explore-fund.html" },
+  { name: "Columbia Sportswear Community Grants", url: "https://www.columbia.com/responsibility-philanthropy.html" },
+  { name: "Bass Pro Shops & Cabela's Outdoor Fund", url: "https://www.basspro.com/shop/en/outdoor-fund" },
+  { name: "Dick's Sporting Goods Foundation", url: "https://www.dickssportinggoods.com/s/sports-matter-foundation" },
+  
+  // Marine/boating industry
+  { name: "West Marine BlueFuture Grant Program", url: "https://www.westmarine.com/WestAdvisor/Blue-Future" },
+  { name: "Brunswick Public Foundation", url: "https://www.brunswick.com/responsibility/community" },
+  { name: "Yamaha Outdoor Access Initiative", url: "https://www.yamahaoutdoors.com/outdoor-access" },
+  { name: "Mercury Marine Foundation", url: "https://www.mercurymarine.com/en/us/about-mercury/community/" },
+  { name: "Boat US Foundation Grants", url: "https://www.boatus.org/foundation/grants/" },
+  { name: "National Marine Manufacturers Association (NMMA) Grants", url: "https://www.nmma.org/advocacy/grow-boating" },
+  
+  // Water sports brands
+  { name: "O'Neill Sea Odyssey", url: "https://www.oneillseaodyssey.org/" },
+  { name: "Surfrider Foundation Grants", url: "https://www.surfrider.org/programs" },
+  
+  // General outdoor/conservation
+  { name: "Orvis Conservation Grants", url: "https://www.orvis.com/conservation-grants" },
+  { name: "L.L.Bean Outdoor Fund", url: "https://www.llbean.com/llb/shop/1000001704" },
+  { name: "Eddie Bauer First Ascent Foundation", url: "https://www.eddiebauer.com/social-responsibility" },
+];
+```
+
+**GENERAL CORPORATE GIVERS (All nonprofits):**
+```javascript
+const MAJOR_CORPORATE_GRANTS = [
+  // Retail
+  { name: "Target Community Grants", url: "https://corporate.target.com/corporate-responsibility/philanthropy" },
+  { name: "Walmart Community Grants", url: "https://walmart.org/how-we-give/local-community-grants" },
+  { name: "Kroger Community Rewards", url: "https://www.kroger.com/i/community/community-rewards" },
+  { name: "Home Depot Foundation", url: "https://corporate.homedepot.com/foundation" },
+  { name: "Lowe's Community Partners", url: "https://corporate.lowes.com/newsroom/stories/lowes-charitable-community-support" },
+  
+  // Financial services
+  { name: "Bank of America Charitable Foundation", url: "https://about.bankofamerica.com/en/making-an-impact/charitable-foundation-funding" },
+  { name: "Wells Fargo Foundation", url: "https://www.wellsfargo.com/about/corporate-responsibility/community-giving/" },
+  { name: "Chase Community Giving", url: "https://www.jpmorganchase.com/impact/social-finance" },
+  { name: "State Farm Good Neighbor", url: "https://www.statefarm.com/about-us/company-overview/community-involvement" },
+  { name: "Allstate Foundation", url: "https://www.allstate.com/social-impact/allstate-foundation" },
+  
+  // Tech
+  { name: "Google.org Grants", url: "https://www.google.org/" },
+  { name: "Microsoft Philanthropies", url: "https://www.microsoft.com/en-us/corporate-responsibility/philanthropies" },
+  { name: "Apple Community Giving", url: "https://www.apple.com/giving/" },
+  { name: "Meta/Facebook Community Grants", url: "https://www.facebook.com/communityleadershipprogram/" },
+  
+  // Food/beverage
+  { name: "Coca-Cola Foundation", url: "https://www.coca-colacompany.com/social-impact/the-coca-cola-foundation" },
+  { name: "PepsiCo Foundation", url: "https://www.pepsico.com/who-we-are/philanthropy" },
+  { name: "Starbucks Foundation", url: "https://www.starbucks.com/responsibility/community" },
+  
+  // Add 50+ more...
+];
+```
+
+---
+
+**PHASE 2: PRIVATE FOUNDATIONS**
+
+**National Foundations (Youth/Education/Safety focus):**
+```javascript
+const NATIONAL_FOUNDATIONS = [
+  // Youth development
+  "W.K. Kellogg Foundation",
+  "Robert Wood Johnson Foundation", 
+  "Annie E. Casey Foundation",
+  "Knight Foundation",
+  "Walton Family Foundation",
+  "Bill & Melinda Gates Foundation (education)",
+  "Michael & Susan Dell Foundation",
+  "Robertson Foundation",
+  
+  // Safety/prevention
+  "CDC Foundation",
+  "Safe Kids Worldwide",
+  "National Safety Council",
+  
+  // Environmental/water
+  "National Fish and Wildlife Foundation",
+  "National Geographic Society",
+  "Ocean Conservancy",
+  "The Nature Conservancy",
+  "Conservation Fund",
+  
+  // Add 100+ more national foundations...
+];
+```
+
+**How to find these:** Scrape Foundation Directory / Candid database by focus area
+
+---
+
+**PHASE 3: COMMUNITY FOUNDATIONS (Geographic-based)**
+
+Every major metro has a community foundation. For Florida specifically:
+```javascript
+const FLORIDA_COMMUNITY_FOUNDATIONS = [
+  { name: "Miami Foundation", url: "https://www.miamifoundation.org/grants/" },
+  { name: "Community Foundation of Broward", url: "https://cfbroward.org/grants/" },
+  { name: "Palm Beach County Community Foundation", url: "https://yourcommunityfoundation.org/" },
+  { name: "Community Foundation of Tampa Bay", url: "https://www.cftampabay.org/grant-seekers/" },
+  { name: "Community Foundation of Sarasota County", url: "https://www.cfsarasota.org/" },
+  { name: "Jacksonville Community Foundation", url: "https://www.jaxcf.org/grants/" },
+  { name: "Central Florida Foundation", url: "https://www.cffound.org/grants/" },
+  { name: "Community Foundation of Collier County", url: "https://www.cfcollier.org/grants" },
+  { name: "Gulf Coast Community Foundation", url: "https://gulfcoastcf.org/grants/" },
+  { name: "Pinellas Community Foundation", url: "https://pinellascf.org/grants/" },
+  
+  // Add all 700+ US community foundations...
+];
+```
+
+---
+
+**PHASE 4: STATE/LOCAL GOVERNMENT GRANTS**
+
+Not just federal - every state has grant programs:
+```javascript
+const FLORIDA_STATE_GRANTS = [
+  { name: "Florida Division of Emergency Management", url: "https://www.floridadisaster.org/dem/preparedness/preparedness-grant-programs/" },
+  { name: "Florida Fish and Wildlife Conservation Commission", url: "https://myfwc.com/about/inside-fwc/fwf/grants/" },
+  { name: "Florida Department of Environmental Protection", url: "https://floridadep.gov/rcp/recreation-grants" },
+  { name: "Florida Division of Cultural Affairs", url: "https://dos.myflorida.com/cultural/grants/" },
+  { name: "Florida Department of Education Grants", url: "https://www.fldoe.org/grants/" },
+  { name: "Florida Department of Health", url: "http://www.floridahealth.gov/funding-opportunities/" },
+  { name: "Florida Department of Transportation", url: "https://fdot.gov/planning/funds/funds-home" },
+  { name: "Florida Housing Finance Corporation", url: "https://www.floridahousing.org/" },
+  
+  // County-level grants
+  { name: "Miami-Dade County Grants", url: "https://www.miamidade.gov/grants/" },
+  { name: "Broward County Grants", url: "https://www.broward.org/Budget/Grants/Pages/default.aspx" },
+  // Add all Florida counties...
+];
+```
+
+**Replicate for all 50 states.**
+
+---
+
+**PHASE 5: SPECIALTY GRANT DATABASES**
+```javascript
+const SPECIALTY_DATABASES = [
+  { name: "GrantWatch", url: "https://www.grantwatch.com/", category: "aggregator" },
+  { name: "Instrumentl", url: "https://www.instrumentl.com/", category: "aggregator" },
+  { name: "GrantStation", url: "https://grantstation.com/", category: "aggregator" },
+  { name: "Foundation Directory Online (Candid)", url: "https://fconline.foundationcenter.org/", category: "foundation_database" },
+  { name: "Chronicle of Philanthropy", url: "https://www.philanthropy.com/grants", category: "news_grants" },
+  { name: "GrantAdvisor", url: "https://grantadvisor.org/", category: "ratings" },
+  { name: "Federal Grants Wire", url: "https://www.federalgrantswire.com/", category: "federal" },
+  
+  // Sector-specific
+  { name: "Environmental Grants (EPA)", url: "https://www.epa.gov/grants", category: "environment" },
+  { name: "Arts Grants (NEA)", url: "https://www.arts.gov/grants", category: "arts" },
+  { name: "Education Grants (Dept of Ed)", url: "https://www2.ed.gov/fund/landing.jhtml", category: "education" },
+  { name: "Health Grants (HRSA)", url: "https://www.hrsa.gov/grants", category: "health" },
+  { name: "NOAA Grants", url: "https://www.grants.gov/search-grants.html?agencyCode=DOC%7CNOAA", category: "marine_environment" },
+  
+  // Youth-specific
+  { name: "Youth Service America Grants", url: "https://ysa.org/grants/", category: "youth" },
+  { name: "Points of Light", url: "https://www.pointsoflight.org/grants-funding/", category: "youth_service" },
+];
+```
+
+---
+
+**PHASE 6: INTELLIGENT SCRAPER ROUTING**
+
+Don't scrape everything for every nonprofit. Route intelligently:
+```javascript
+function determineRelevantSources(nonprofitProfile) {
+  const sources = [];
+  
+  // Always include geographic sources
+  if (nonprofitProfile.state === 'FL') {
+    sources.push(...FLORIDA_STATE_GRANTS);
+    sources.push(...FLORIDA_COMMUNITY_FOUNDATIONS);
+  }
+  
+  // Add sector-specific corporate givers
+  if (nonprofitProfile.focus_areas.includes('water_safety')) {
+    sources.push(...OUTDOOR_MARINE_CORPORATE_GRANTS);
+    sources.push({ name: "NOAA Grants", filter: "education OR outreach" });
+  }
+  
+  if (nonprofitProfile.focus_areas.includes('youth')) {
+    sources.push(...YOUTH_FOCUSED_FOUNDATIONS);
+    sources.push("Target", "Walmart", "State Farm Youth Advisory");
+  }
+  
+  if (nonprofitProfile.focus_areas.includes('safety')) {
+    sources.push("National Safety Council", "CDC Foundation", "State Farm");
+  }
+  
+  // Always include major general funders
+  sources.push("Community Foundation in user's county");
+  sources.push("Top 10 corporate givers with local presence");
+  
+  return sources; // Returns ~50-100 curated sources, not 10,000
+}
+```
+
+---
+
+**PHASE 7: SCRAPING STRATEGY**
+```javascript
+async function scrapeGrantSource(source) {
+  // Different strategies for different source types:
+  
+  if (source.type === 'corporate_giving_page') {
+    // Look for: "Apply for a Grant", "Grant Guidelines", "Funding Opportunities"
+    const grantInfo = await scrapeWithPatterns(source.url, [
+      { pattern: /apply.*grant/i, type: 'application_link' },
+      { pattern: /deadline.*\d{1,2}\/\d{1,2}\/\d{4}/i, type: 'deadline' },
+      { pattern: /\$[\d,]+/g, type: 'amount' }
+    ]);
+  }
+  
+  if (source.type === 'community_foundation') {
+    // Usually have a "Grants" or "For Nonprofits" page
+    // Often use Fluxx or similar grant management software
+    const grantsPage = await findGrantsPage(source.url);
+    const openGrants = await extractOpenGrants(grantsPage);
+  }
+  
+  if (source.type === 'foundation_directory') {
+    // Search by keywords, scrape results
+    const searchResults = await searchFoundationDirectory(nonprofitProfile.primary_keywords);
+  }
+  
+  // Use Claude API to extract structured grant data from messy HTML
+  const structuredGrant = await extractWithClaude(html);
+}
+```
+
+---
+
+**IMPLEMENTATION PRIORITY:**
+
+**Week 1:**
+1. Add top 50 corporate givers (Target, Walmart, REI, Patagonia, banks, etc.)
+2. Add Florida-specific sources (state grants, community foundations)
+3. Add outdoor/marine corporate grants (West Marine, Bass Pro, Brunswick, etc.)
+
+**Week 2:**
+4. Add national foundations by scraping Candid database
+5. Add specialty databases (GrantWatch, Chronicle of Philanthropy)
+6. Build intelligent source routing
+
+**Week 3:**
+7. Add all 50 states' grant programs
+8. Add all 700 US community foundations
+9. Optimize scraping frequency and quality
+
+---
+
+**COPY THIS INTO REPLIT:**
+URGENT: Expand grant sources from 1 (Grants.gov) to 200+
+Current system only finds federal research grants. Community nonprofits need:
+
+Corporate giving (REI, Patagonia, Target, banks, marine companies)
+Private foundations (searchable by focus area)
+Community foundations (geographic-based, 700+ in US)
+State/local government grants (all 50 states)
+Specialty databases (GrantWatch, Candid, Chronicle of Philanthropy)
+
+PRIORITY SOURCES TO ADD THIS WEEK:
+For outdoor/marine nonprofits:
+
+REI Co-op Community Fund
+Patagonia Environmental Grants
+West Marine BlueFuture
+Bass Pro Shops Outdoor Fund
+Brunswick Public Foundation
+Yamaha, Mercury Marine foundations
+BoatUS Foundation
+National Marine Manufacturers Association
+
+For all nonprofits:
+
+Target, Walmart, Home Depot community grants
+Major bank foundations (Bank of America, Wells Fargo, Chase)
+State grant programs for user's state
+Community foundations in user's county/region
+GrantWatch aggregator
+Foundation Directory (Candid) search
+
+Build scrapers for corporate giving pages (company.com/foundation, /community, /grants).
+Use Claude API to extract grant details from unstructured HTML.
+Route sources intelligently based on nonprofit profile (don't scrape everything for everyone).
+Target: 100+ grant sources actively scraped, 50+ highly relevant per nonprofit type.

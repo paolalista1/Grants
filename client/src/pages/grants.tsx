@@ -400,6 +400,10 @@ export default function Grants() {
     queryKey: ["/api/grants"],
   });
 
+  const { data: grantSources } = useQuery<Array<{ id: number; name: string; url: string; category: string; enabled: boolean }>>({
+    queryKey: ["/api/grant-sources"],
+  });
+
   const discoverMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/grants/discover-targeted");
@@ -580,6 +584,26 @@ export default function Grants() {
         </div>
       </div>
 
+      {grantSources && grantSources.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap" data-testid="text-source-counts">
+          <Globe className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          <span className="text-xs text-muted-foreground">
+            {grantSources.length} grant sources:
+          </span>
+          {(() => {
+            const counts: Record<string, number> = {};
+            for (const s of grantSources) {
+              counts[s.category] = (counts[s.category] || 0) + 1;
+            }
+            return Object.entries(counts).map(([cat, count]) => (
+              <Badge key={cat} variant="secondary" className="text-xs">
+                {cat}: {count}
+              </Badge>
+            ));
+          })()}
+        </div>
+      )}
+
       {discoverMutation.isPending && (
         <Card>
           <CardContent className="p-4">
@@ -587,10 +611,10 @@ export default function Grants() {
               <Loader2 className="w-5 h-5 animate-spin text-primary" />
               <div className="flex-1">
                 <p className="text-sm font-medium">
-                  Discovering grants tailored to your profile...
+                  Discovering grants from {grantSources?.length || 0}+ sources...
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  AI is building targeted search queries from your profile, searching federal databases and relevant foundations/corporate funders, then scoring each result. This may take a few minutes.
+                  AI is building targeted search queries from your profile, then searching federal databases, corporate giving programs, private foundations, and community foundations. This may take a few minutes.
                 </p>
               </div>
             </div>

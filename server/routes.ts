@@ -1583,6 +1583,97 @@ interface RelevantSource {
   category: "foundation" | "corporate" | "government" | "community";
 }
 
+function filterSourcesByProfile(sources: any[], nonprofit: any): any[] {
+  const mp = nonprofit.matchingProfile;
+  const serviceArea = (nonprofit.serviceArea || []).map((s: string) => s.toLowerCase());
+  const state = (nonprofit.state || "").toLowerCase();
+  const primaryKw = (mp?.primaryKeywords || []).map((k: string) => k.toLowerCase());
+  const secondaryKw = (mp?.secondaryKeywords || []).map((k: string) => k.toLowerCase());
+  const sectorTags = (mp?.sectorTags || []).map((t: string) => t.toLowerCase());
+  const allTerms = [...primaryKw, ...secondaryKw, ...sectorTags];
+
+  const isFlorida = state === "fl" || state === "florida" || serviceArea.some((s: string) => s.includes("florida"));
+
+  const OUTDOOR_MARINE_KEYWORDS = ["boating", "marine", "water", "ocean", "boat", "fishing", "outdoor", "recreation", "conservation", "wildlife", "nature", "environment", "sea"];
+  const YOUTH_KEYWORDS = ["youth", "children", "kids", "education", "student", "school", "camp", "mentor"];
+  const SAFETY_KEYWORDS = ["safety", "prevention", "accident", "drowning", "life jacket"];
+
+  const hasOutdoorFocus = allTerms.some(t => OUTDOOR_MARINE_KEYWORDS.some(k => t.includes(k)));
+  const hasYouthFocus = allTerms.some(t => YOUTH_KEYWORDS.some(k => t.includes(k)));
+  const hasSafetyFocus = allTerms.some(t => SAFETY_KEYWORDS.some(k => t.includes(k)));
+
+  const scored: Array<{ source: any; relevance: number }> = [];
+
+  for (const src of sources) {
+    if (!src.enabled) continue;
+    let relevance = 0;
+    const nameLower = src.name.toLowerCase();
+    const urlLower = (src.url || "").toLowerCase();
+    const catLower = (src.category || "").toLowerCase();
+
+    if (catLower === "community") {
+      if (isFlorida && (nameLower.includes("florida") || nameLower.includes("miami") || nameLower.includes("tampa") || nameLower.includes("broward") || nameLower.includes("palm beach") || nameLower.includes("jacksonville") || nameLower.includes("sarasota") || nameLower.includes("pinellas") || nameLower.includes("collier") || nameLower.includes("brevard") || nameLower.includes("manatee") || nameLower.includes("gulf coast") || nameLower.includes("indian river") || nameLower.includes("southwest florida") || nameLower.includes("south florida") || nameLower.includes("central florida") || nameLower.includes("north florida") || nameLower.includes("quantum") || nameLower.includes("patterson"))) {
+        relevance = 10;
+      } else {
+        relevance = 1;
+      }
+    }
+
+    if (catLower === "government") {
+      if (isFlorida && (nameLower.includes("florida") || urlLower.includes("florida") || urlLower.includes("myfwc") || urlLower.includes("floridadep"))) {
+        relevance = 9;
+      } else if (nameLower.includes("epa") || nameLower.includes("noaa") || nameLower.includes("fema") || nameLower.includes("americorps")) {
+        relevance = 7;
+      } else {
+        relevance = 4;
+      }
+    }
+
+    if (catLower === "corporate") {
+      if (hasOutdoorFocus && (nameLower.includes("marine") || nameLower.includes("boat") || nameLower.includes("west marine") || nameLower.includes("brunswick") || nameLower.includes("yamaha") || nameLower.includes("mercury") || nameLower.includes("nmma") || nameLower.includes("sea") || nameLower.includes("surfrider") || nameLower.includes("oneill") || nameLower.includes("rei") || nameLower.includes("patagonia") || nameLower.includes("bass pro") || nameLower.includes("orvis") || nameLower.includes("outdoor") || nameLower.includes("north face") || nameLower.includes("columbia") || nameLower.includes("dick") || nameLower.includes("l.l.bean"))) {
+        relevance = 10;
+      } else if (hasYouthFocus && (nameLower.includes("target") || nameLower.includes("walmart") || nameLower.includes("disney") || nameLower.includes("nike") || nameLower.includes("state farm"))) {
+        relevance = 6;
+      } else if (hasSafetyFocus && (nameLower.includes("state farm") || nameLower.includes("allstate") || nameLower.includes("nationwide"))) {
+        relevance = 7;
+      } else {
+        relevance = 3;
+      }
+    }
+
+    if (catLower === "foundation") {
+      if (hasOutdoorFocus && (nameLower.includes("fish") || nameLower.includes("wildlife") || nameLower.includes("ocean") || nameLower.includes("nature") || nameLower.includes("conservation") || nameLower.includes("marine") || nameLower.includes("geographic") || nameLower.includes("moore") || nameLower.includes("packard") || nameLower.includes("wilburforce") || nameLower.includes("bullitt") || nameLower.includes("marisla") || nameLower.includes("turner"))) {
+        relevance = 10;
+      } else if (hasYouthFocus && (nameLower.includes("casey") || nameLower.includes("kellogg") || nameLower.includes("safe kids") || nameLower.includes("dell") || nameLower.includes("robertso"))) {
+        relevance = 7;
+      } else if (hasSafetyFocus && (nameLower.includes("cdc") || nameLower.includes("safety") || nameLower.includes("safe kids"))) {
+        relevance = 8;
+      } else if (isFlorida && (nameLower.includes("dupont") || nameLower.includes("duke"))) {
+        relevance = 6;
+      } else {
+        relevance = 3;
+      }
+    }
+
+    if (catLower === "aggregator") {
+      relevance = 5;
+    }
+
+    for (const term of allTerms) {
+      if (nameLower.includes(term) || urlLower.includes(term)) {
+        relevance += 3;
+        break;
+      }
+    }
+
+    scored.push({ source: src, relevance });
+  }
+
+  scored.sort((a, b) => b.relevance - a.relevance);
+  const maxSources = 60;
+  return scored.slice(0, maxSources).filter(s => s.relevance > 0).map(s => s.source);
+}
+
 async function generateRelevantSources(nonprofit: any): Promise<RelevantSource[]> {
   try {
     const mp = nonprofit.matchingProfile;
@@ -2370,10 +2461,11 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       console.log(`Generated ${targetedQueries.length} targeted queries:`, targetedQueries.map(q => `[${q.tier}/${q.source}] ${q.query}`));
 
       console.log("Targeted Discovery Step 3: Getting curated + AI-generated sources...");
-      const [curatedSources, aiSources] = await Promise.all([
+      const [allCuratedSources, aiSources] = await Promise.all([
         storage.getGrantSources(),
         generateRelevantSources(nonprofit),
       ]);
+      const curatedSources = filterSourcesByProfile(allCuratedSources, nonprofit);
       const sourcesUsed: string[] = [];
       for (const s of curatedSources) {
         if (s.enabled) sourcesUsed.push(s.name);
@@ -2381,7 +2473,7 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       for (const s of aiSources) {
         sourcesUsed.push(s.name);
       }
-      console.log(`Sources: ${curatedSources.filter(s => s.enabled).length} curated + ${aiSources.length} AI-generated`);
+      console.log(`Sources: ${curatedSources.length} curated (from ${allCuratedSources.length} total) + ${aiSources.length} AI-generated`);
 
       console.log("Targeted Discovery Step 4: Executing federal searches...");
       const federalQueries = targetedQueries.filter(q => q.source === "federal" || q.source === "both");
@@ -2431,20 +2523,21 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
         allWebQueryStrings.push(src.searchQuery);
       }
 
+      const maxWebResults = 80;
       const webQueryLimit = allWebQueryStrings.slice(0, 20);
       for (const query of webQueryLimit) {
-        if (allWebResults.length >= 40) break;
-        const remaining = 40 - allWebResults.length;
+        if (allWebResults.length >= maxWebResults) break;
+        const remaining = maxWebResults - allWebResults.length;
         const results = await searchWebForGrants(query, Math.min(6, remaining));
         for (const r of results) {
           const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
-          if (!seenUrls.has(normalizedUrl) && allWebResults.length < 40) {
+          if (!seenUrls.has(normalizedUrl) && allWebResults.length < maxWebResults) {
             seenUrls.add(normalizedUrl);
             allWebResults.push(r);
           }
         }
       }
-      console.log(`Web search found ${allWebResults.length} unique pages to analyze (${curatedSources.filter(s => s.enabled && s.url).length} curated, ${aiSources.filter(s => s.url).length} AI-sourced, rest from web search)`);
+      console.log(`Web search found ${allWebResults.length} unique pages to analyze (${curatedSources.length} curated, ${aiSources.filter(s => s.url).length} AI-sourced, rest from web search)`);
 
       console.log("Targeted Discovery Step 5b: Processing federal grant details...");
       const federalGrants: any[] = [];
@@ -2506,14 +2599,15 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       console.log(`Processed ${federalGrants.length} new federal grants`);
 
       console.log("Targeted Discovery Step 5c: Extracting web grants...");
-      const batchSize = 12;
+      const batchSize = 10;
       const allExtractedWeb: any[] = [];
       for (let i = 0; i < allWebResults.length; i += batchSize) {
         const batch = allWebResults.slice(i, i + batchSize);
+        console.log(`  Processing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(allWebResults.length / batchSize)} (${batch.length} URLs)...`);
         const extracted = await extractGrantsFromSearchResults(batch, nonprofit);
         allExtractedWeb.push(...extracted);
       }
-      console.log(`Extracted ${allExtractedWeb.length} web grant opportunities`);
+      console.log(`Extracted ${allExtractedWeb.length} web grant opportunities from ${allWebResults.length} URLs`);
 
       console.log("Targeted Discovery Step 6: Deduplicating...");
       const allCandidates: any[] = [];
@@ -3370,6 +3464,171 @@ Return ONLY valid JSON:
     try {
       await storage.deleteGrantSource(parseInt(req.params.id));
       res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/grant-sources/seed", async (_req, res) => {
+    try {
+      const existingSources = await storage.getGrantSources();
+      const existingUrls = new Set(existingSources.map(s => s.url.split("?")[0].split("#")[0].toLowerCase()));
+      const existingNames = new Set(existingSources.map(s => s.name.toLowerCase()));
+
+      const ALL_SOURCES = [
+        { name: "REI Co-op Community Fund", url: "https://www.rei.com/stewardship/community", category: "corporate" },
+        { name: "Patagonia Environmental Grants", url: "https://www.patagonia.com/how-we-fund/", category: "corporate" },
+        { name: "The North Face Explore Fund", url: "https://www.thenorthface.com/about-us/responsibility/explore-fund.html", category: "corporate" },
+        { name: "Columbia Sportswear Community Grants", url: "https://www.columbia.com/responsibility-philanthropy.html", category: "corporate" },
+        { name: "Bass Pro Shops & Cabela's Outdoor Fund", url: "https://www.basspro.com/shop/en/outdoor-fund", category: "corporate" },
+        { name: "Dick's Sporting Goods Foundation", url: "https://www.dickssportinggoods.com/s/sports-matter-foundation", category: "corporate" },
+        { name: "West Marine BlueFuture Grant Program", url: "https://www.westmarine.com/WestAdvisor/Blue-Future", category: "corporate" },
+        { name: "Brunswick Public Foundation", url: "https://www.brunswick.com/responsibility/community", category: "corporate" },
+        { name: "Yamaha Outdoor Access Initiative", url: "https://www.yamahaoutdoors.com/outdoor-access", category: "corporate" },
+        { name: "Mercury Marine Foundation", url: "https://www.mercurymarine.com/en/us/about-mercury/community/", category: "corporate" },
+        { name: "Boat US Foundation Grants", url: "https://www.boatus.org/foundation/grants/", category: "corporate" },
+        { name: "NMMA Grow Boating Grants", url: "https://www.nmma.org/advocacy/grow-boating", category: "corporate" },
+        { name: "O'Neill Sea Odyssey", url: "https://www.oneillseaodyssey.org/", category: "corporate" },
+        { name: "Surfrider Foundation Grants", url: "https://www.surfrider.org/programs", category: "corporate" },
+        { name: "Orvis Conservation Grants", url: "https://www.orvis.com/conservation-grants", category: "corporate" },
+        { name: "L.L.Bean Outdoor Fund", url: "https://www.llbean.com/llb/shop/1000001704", category: "corporate" },
+        { name: "Target Community Grants", url: "https://corporate.target.com/corporate-responsibility/philanthropy", category: "corporate" },
+        { name: "Walmart Community Grants", url: "https://walmart.org/how-we-give/local-community-grants", category: "corporate" },
+        { name: "Home Depot Foundation", url: "https://corporate.homedepot.com/foundation", category: "corporate" },
+        { name: "Lowe's Community Partners", url: "https://corporate.lowes.com/newsroom/stories/lowes-charitable-community-support", category: "corporate" },
+        { name: "Bank of America Charitable Foundation", url: "https://about.bankofamerica.com/en/making-an-impact/charitable-foundation-funding", category: "corporate" },
+        { name: "Wells Fargo Foundation", url: "https://www.wellsfargo.com/about/corporate-responsibility/community-giving/", category: "corporate" },
+        { name: "State Farm Good Neighbor Grants", url: "https://www.statefarm.com/about-us/company-overview/community-involvement", category: "corporate" },
+        { name: "Allstate Foundation", url: "https://www.allstate.com/social-impact/allstate-foundation", category: "corporate" },
+        { name: "Google.org Grants", url: "https://www.google.org/", category: "corporate" },
+        { name: "Microsoft Philanthropies", url: "https://www.microsoft.com/en-us/corporate-responsibility/philanthropies", category: "corporate" },
+        { name: "Coca-Cola Foundation", url: "https://www.coca-colacompany.com/social-impact/the-coca-cola-foundation", category: "corporate" },
+        { name: "PepsiCo Foundation", url: "https://www.pepsico.com/who-we-are/philanthropy", category: "corporate" },
+        { name: "Starbucks Foundation", url: "https://www.starbucks.com/responsibility/community", category: "corporate" },
+        { name: "UPS Foundation", url: "https://about.ups.com/us/en/social-impact/the-ups-foundation.html", category: "corporate" },
+        { name: "FedEx Cares", url: "https://www.fedex.com/en-us/about/social-responsibility.html", category: "corporate" },
+        { name: "Verizon Foundation", url: "https://www.verizon.com/about/responsibility/giving-and-grants", category: "corporate" },
+        { name: "AT&T Foundation Grants", url: "https://about.att.com/csr/home/society/social-investment.html", category: "corporate" },
+        { name: "Disney Community Fund", url: "https://impact.disney.com/community/", category: "corporate" },
+        { name: "Nike Community Impact Fund", url: "https://about.nike.com/en/impact/community", category: "corporate" },
+        { name: "General Mills Foundation", url: "https://www.generalmills.com/how-we-make-it/healthier-planet/regenerative-agriculture/grants", category: "corporate" },
+        { name: "3M Foundation Grants", url: "https://www.3m.com/3M/en_US/gives-us/", category: "corporate" },
+        { name: "Caterpillar Foundation", url: "https://www.caterpillar.com/en/company/caterpillar-foundation.html", category: "corporate" },
+        { name: "Nationwide Foundation", url: "https://www.nationwide.com/personal/about-us/giving-back/", category: "corporate" },
+        { name: "Progressive Insurance Foundation", url: "https://www.progressive.com/about/corporate-responsibility/", category: "corporate" },
+
+        { name: "W.K. Kellogg Foundation", url: "https://www.wkkf.org/grants/", category: "foundation" },
+        { name: "Robert Wood Johnson Foundation", url: "https://www.rwjf.org/en/grants-and-funding.html", category: "foundation" },
+        { name: "Annie E. Casey Foundation", url: "https://www.aecf.org/work/grants", category: "foundation" },
+        { name: "Knight Foundation", url: "https://knightfoundation.org/grants/", category: "foundation" },
+        { name: "Walton Family Foundation", url: "https://www.waltonfamilyfoundation.org/grants", category: "foundation" },
+        { name: "Kresge Foundation", url: "https://kresge.org/grants-social-investments/", category: "foundation" },
+        { name: "MacArthur Foundation", url: "https://www.macfound.org/grants/", category: "foundation" },
+        { name: "Rockefeller Foundation", url: "https://www.rockefellerfoundation.org/grants/", category: "foundation" },
+        { name: "Ford Foundation", url: "https://www.fordfoundation.org/work/our-grants/", category: "foundation" },
+        { name: "Lilly Endowment", url: "https://lillyendowment.org/our-work/", category: "foundation" },
+        { name: "Simons Foundation", url: "https://www.simonsfoundation.org/funding-opportunities/", category: "foundation" },
+        { name: "Bloomberg Philanthropies", url: "https://www.bloomberg.org/", category: "foundation" },
+        { name: "National Fish and Wildlife Foundation", url: "https://www.nfwf.org/apply-grant", category: "foundation" },
+        { name: "National Geographic Society Grants", url: "https://www.nationalgeographic.org/society/grants-and-investments/", category: "foundation" },
+        { name: "Ocean Conservancy Grants", url: "https://oceanconservancy.org/programs/", category: "foundation" },
+        { name: "The Nature Conservancy", url: "https://www.nature.org/en-us/about-us/who-we-are/how-we-work/grants/", category: "foundation" },
+        { name: "Conservation Fund", url: "https://www.conservationfund.org/what-we-do", category: "foundation" },
+        { name: "Marisla Foundation (marine conservation)", url: "https://www.marislafoundation.org/", category: "foundation" },
+        { name: "Gordon and Betty Moore Foundation", url: "https://www.moore.org/grants", category: "foundation" },
+        { name: "David and Lucile Packard Foundation", url: "https://www.packard.org/grants-and-investments/", category: "foundation" },
+        { name: "Wilburforce Foundation", url: "https://wilburforce.org/grants/", category: "foundation" },
+        { name: "Bullitt Foundation", url: "https://www.bullitt.org/grants/", category: "foundation" },
+        { name: "Surdna Foundation", url: "https://www.surdna.org/grants/", category: "foundation" },
+        { name: "Turner Foundation", url: "https://www.turnerfoundation.org/grants/", category: "foundation" },
+        { name: "Charles Stewart Mott Foundation", url: "https://www.mott.org/grants/", category: "foundation" },
+        { name: "William Penn Foundation", url: "https://williampennfoundation.org/what-we-fund", category: "foundation" },
+        { name: "CDC Foundation", url: "https://www.cdcfoundation.org/partner-with-us/apply-for-funding", category: "foundation" },
+        { name: "Safe Kids Worldwide Grants", url: "https://www.safekids.org/grants", category: "foundation" },
+        { name: "National Safety Council Grants", url: "https://www.nsc.org/work-safety/tools-resources/grants", category: "foundation" },
+        { name: "Daniels Fund Grants", url: "https://www.danielsfund.org/grants/", category: "foundation" },
+        { name: "Helmsley Charitable Trust", url: "https://helmsleytrust.org/grants/", category: "foundation" },
+        { name: "Laura and John Arnold Foundation", url: "https://www.arnoldventures.org/grants", category: "foundation" },
+        { name: "Barr Foundation", url: "https://www.barrfoundation.org/funding/", category: "foundation" },
+        { name: "Jessie Ball duPont Fund", url: "https://www.dupontfund.org/apply-for-a-grant/", category: "foundation" },
+        { name: "Duke Energy Foundation", url: "https://www.duke-energy.com/community/duke-energy-foundation", category: "foundation" },
+        { name: "Blue Cross Blue Shield Foundation", url: "https://www.bcbs.com/about-us/capabilities/bcbs-foundation", category: "foundation" },
+        { name: "Hearst Foundation", url: "https://www.hearstfdn.org/grants/", category: "foundation" },
+
+        { name: "Miami Foundation", url: "https://www.miamifoundation.org/grants/", category: "community" },
+        { name: "Community Foundation of Broward", url: "https://cfbroward.org/grants/", category: "community" },
+        { name: "Palm Beach County Community Foundation", url: "https://yourcommunityfoundation.org/", category: "community" },
+        { name: "Community Foundation of Tampa Bay", url: "https://www.cftampabay.org/grant-seekers/", category: "community" },
+        { name: "Community Foundation of Sarasota County", url: "https://www.cfsarasota.org/", category: "community" },
+        { name: "Jacksonville Community Foundation", url: "https://www.jaxcf.org/grants/", category: "community" },
+        { name: "Central Florida Foundation", url: "https://www.cffound.org/grants/", category: "community" },
+        { name: "Community Foundation of Collier County", url: "https://www.cfcollier.org/grants", category: "community" },
+        { name: "Gulf Coast Community Foundation", url: "https://gulfcoastcf.org/grants/", category: "community" },
+        { name: "Pinellas Community Foundation", url: "https://pinellascf.org/grants/", category: "community" },
+        { name: "Community Foundation for Northeast Florida", url: "https://www.jaxcf.org/receive/grants/", category: "community" },
+        { name: "Indian River Community Foundation", url: "https://www.ircommunityfoundation.org/grants/", category: "community" },
+        { name: "Community Foundation of North Florida", url: "https://www.cfnf.org/grants/", category: "community" },
+        { name: "Manatee Community Foundation", url: "https://www.manateecf.org/grants/", category: "community" },
+        { name: "Community Foundation of Brevard", url: "https://cfbrevard.org/grants/", category: "community" },
+        { name: "Community Foundation for Palm Beach and Martin Counties", url: "https://www.yourcommunityfoundation.org/grants/", category: "community" },
+        { name: "Southwest Florida Community Foundation", url: "https://www.floridacommunity.com/grants/", category: "community" },
+        { name: "Quantum Foundation", url: "https://quantumfnd.org/grants/", category: "community" },
+        { name: "Health Foundation of South Florida", url: "https://hfsf.org/grants/", category: "community" },
+        { name: "Patterson Foundation", url: "https://thepattersonfoundation.org/", category: "community" },
+
+        { name: "Florida Fish and Wildlife Conservation Commission", url: "https://myfwc.com/about/inside-fwc/fwf/grants/", category: "government" },
+        { name: "Florida Department of Environmental Protection Grants", url: "https://floridadep.gov/rcp/recreation-grants", category: "government" },
+        { name: "Florida Division of Emergency Management", url: "https://www.floridadisaster.org/dem/preparedness/preparedness-grant-programs/", category: "government" },
+        { name: "Florida Department of Education Grants", url: "https://www.fldoe.org/grants/", category: "government" },
+        { name: "Florida Department of Health Funding", url: "http://www.floridahealth.gov/funding-opportunities/", category: "government" },
+        { name: "Florida Division of Cultural Affairs", url: "https://dos.myflorida.com/cultural/grants/", category: "government" },
+        { name: "Florida Department of Transportation", url: "https://fdot.gov/planning/funds/funds-home", category: "government" },
+        { name: "EPA Environmental Grants", url: "https://www.epa.gov/grants", category: "government" },
+        { name: "NOAA Marine Grants", url: "https://www.grants.gov/search-grants.html?agencyCode=DOC%7CNOAA", category: "government" },
+        { name: "National Endowment for the Arts", url: "https://www.arts.gov/grants", category: "government" },
+        { name: "Department of Education Grants", url: "https://www2.ed.gov/fund/landing.jhtml", category: "government" },
+        { name: "HRSA Health Grants", url: "https://www.hrsa.gov/grants", category: "government" },
+        { name: "USDA Rural Development Grants", url: "https://www.rd.usda.gov/programs-services", category: "government" },
+        { name: "DOI Fish and Wildlife Service Grants", url: "https://www.fws.gov/service/financial-assistance", category: "government" },
+        { name: "FEMA Community Preparedness Grants", url: "https://www.fema.gov/grants", category: "government" },
+        { name: "HUD Community Development Grants", url: "https://www.hud.gov/program_offices/comm_planning/cdbg", category: "government" },
+        { name: "AmeriCorps Grants", url: "https://americorps.gov/funding-opportunity", category: "government" },
+        { name: "National Science Foundation STEM Grants", url: "https://www.nsf.gov/funding/", category: "government" },
+        { name: "SAMHSA Mental Health Grants", url: "https://www.samhsa.gov/grants", category: "government" },
+        { name: "OJJDP Youth Justice Grants", url: "https://ojjdp.ojp.gov/funding", category: "government" },
+
+        { name: "GrantWatch", url: "https://www.grantwatch.com/", category: "aggregator" },
+        { name: "Instrumentl", url: "https://www.instrumentl.com/", category: "aggregator" },
+        { name: "GrantStation", url: "https://grantstation.com/", category: "aggregator" },
+        { name: "Candid (Foundation Directory)", url: "https://candid.org/find-funding", category: "aggregator" },
+        { name: "Chronicle of Philanthropy", url: "https://www.philanthropy.com/grants", category: "aggregator" },
+        { name: "GrantAdvisor", url: "https://grantadvisor.org/", category: "aggregator" },
+        { name: "Federal Grants Wire", url: "https://www.federalgrantswire.com/", category: "aggregator" },
+        { name: "Youth Service America Grants", url: "https://ysa.org/grants/", category: "aggregator" },
+        { name: "Points of Light", url: "https://www.pointsoflight.org/grants-funding/", category: "aggregator" },
+        { name: "VolunteerMatch Foundation Grants", url: "https://www.volunteermatch.org/", category: "aggregator" },
+      ];
+
+      let added = 0;
+      let skipped = 0;
+      for (const source of ALL_SOURCES) {
+        const normalizedUrl = source.url.split("?")[0].split("#")[0].toLowerCase();
+        if (existingUrls.has(normalizedUrl) || existingNames.has(source.name.toLowerCase())) {
+          skipped++;
+          continue;
+        }
+        await storage.createGrantSource({
+          name: source.name,
+          url: source.url,
+          category: source.category,
+          scraperType: "direct_url",
+        });
+        existingUrls.add(normalizedUrl);
+        existingNames.add(source.name.toLowerCase());
+        added++;
+      }
+
+      res.json({ message: `Seeded ${added} new grant sources (${skipped} already existed)`, added, skipped, total: added + existingSources.length });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
