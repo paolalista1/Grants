@@ -1,0 +1,411 @@
+URGENT FIX: Grant matching is returning irrelevant results. The algorithm needs to be smarter about understanding EACH nonprofit's specific niche, not just generic keyword matching.
+
+THE REAL PROBLEM: 
+- User uploaded docs about boating safety education for youth in Florida
+- System is returning grants about commercial fishing, embassies, tribal programs, veterinary services
+- This means the profile extraction and matching logic is too generic
+
+THE SOLUTION: Build a UNIVERSAL matching system that deeply understands any nonprofit's specific focus.
+
+---
+
+**FIX 1: HIERARCHICAL PROFILE EXTRACTION (Works for ANY Nonprofit)**
+
+When Claude processes uploaded documents, extract a structured profile that captures SPECIFICITY:
+```javascript
+async function extractNonprofitProfile(documents) {
+  const prompt = `
+  Analyze these nonprofit documents and extract a highly specific, hierarchical profile.
+  
+  Documents: ${documents}
+  
+  Create a profile that captures:
+  1. EXACT mission (be very specific - not just "education" but "boating safety education for youth")
+  2. Primary focus keywords (the 5-10 words that MUST appear in relevant grants)
+  3. Secondary keywords (important but not required)
+  4. Tertiary keywords (nice to have, minor relevance)
+  5. What this org is NOT (to filter out false positives)
+  
+  Return ONLY valid JSON:
+  {
+    "organization_name": "",
+    "core_mission": "One precise sentence describing what they actually do",
+    
+    "specificity_level": "niche" | "moderate" | "broad",
+    // niche = very specific focus (boating safety, cancer research, STEM for girls)
+    // moderate = specific sector with some breadth (youth development, environmental ed)
+    // broad = multiple focus areas (community development, general human services)
+    
+    "primary_keywords": [
+      // These MUST appear in grant for it to be relevant
+      // For boating org: ["boating safety", "watercraft safety", "marine safety", "water safety"]
+      // For food bank: ["food security", "hunger relief", "food distribution", "nutrition"]
+      // For arts org: ["arts education", "visual arts", "performing arts", "creative learning"]
+    ],
+    
+    "secondary_keywords": [
+      // Strongly boost relevance if present
+      // For boating org: ["youth education", "recreational boating", "drowning prevention"]
+      // For food bank: ["food insecurity", "meal programs", "emergency food"]
+    ],
+    
+    "tertiary_keywords": [
+      // Minor relevance, provide context
+      // General terms like "education", "community", "youth", "safety"
+    ],
+    
+    "population_served": ["youth", "families", "seniors", etc],
+    
+    "geographic_focus": {
+      "primary_state": "FL",
+      "acceptable_regions": ["Southeast", "National"],
+      "local_only": false
+    },
+    
+    "focus_areas_detailed": {
+      "primary": "Water/Marine Safety Education",
+      "secondary": ["Youth Development", "Accident Prevention"],
+      "not_our_focus": [
+        "Occupational/workplace safety (unless recreational context)",
+        "Commercial fishing/maritime industry",
+        "International programs",
+        "Research-only grants (unless education component)"
+      ]
+    },
+    
+    "excluded_keywords": [
+      // AUTO-REJECT if grant contains these
+      // Be specific to avoid false matches
+      // For boating org: ["commercial fishing", "cargo vessels", "embassy", "tribal only", "indigenous only", "veterans only"]
+      // For domestic violence shelter: ["international", "wildlife", "environmental"]
+    ],
+    
+    "funding_priorities": {
+      "preferred_grant_types": ["program support", "operating support", "capacity building"],
+      "avoid_grant_types": ["research only", "capital only", "endowment"],
+      "preferred_range": [25000, 500000]
+    },
+    
+    "sector_tags": ["Education", "Public Safety", "Youth Development"],
+    
+    "unique_identifiers": [
+      // What makes this org unique vs others in same sector?
+      // "Focus on watercraft specifically, not general youth education"
+      // "Serves rural communities, not urban"
+      // "Works with formerly incarcerated, not general workforce development"
+    ]
+  }
+  
+  BE VERY SPECIFIC. Don't just say "education nonprofit" - specify what KIND of education.
+  Don't just say "serves youth" - specify WHICH youth and doing WHAT.
+  `;
+  
+  const response = await callClaudeAPI(prompt);
+  return JSON.parse(response);
+}
+```
+
+---
+
+**FIX 2: UNIVERSAL MATCHING ALGORITHM (Works for Any Org)**
+```javascript
+async function calculateUniversalMatchScore(grant, nonprofitProfile) {
+  
+  // PHASE 1: HARD EXCLUSIONS (instant reject)
+  
+  const grantText = `${grant.title} ${grant.description} ${grant.funder} ${grant.focus_areas}`.toLowerCase();
+  
+  // Check excluded keywords
+  for (const excluded of nonprofitProfile.excluded_keywords || []) {
+    if (grantText.includes(excluded.toLowerCase())) {
+      return {
+        score: 0,
+        reason: `Auto-excluded: contains "${excluded}"`,
+        hidden: true
+      };
+    }
+  }
+  
+  // Geography filter
+  if (!meetsGeographicCriteria(grant, nonprofitProfile)) {
+    return {
+      score: 0,
+      reason: "Geographic mismatch",
+      hidden: true
+    };
+  }
+  
+  // Funding size filter (if grant is 10x too big/small, probably wrong fit)
+  if (grant.amount_min && nonprofitProfile.funding_priorities?.preferred_range) {
+    const [prefMin, prefMax] = nonprofitProfile.funding_priorities.preferred_range;
+    if (grant.amount_min > prefMax * 3 || grant.amount_max < prefMin * 0.3) {
+      return {
+        score: 0,
+        reason: "Funding amount mismatch (too large or too small)",
+        hidden: true
+      };
+    }
+  }
+  
+  // PHASE 2: PRIMARY KEYWORD REQUIREMENT
+  
+  // For NICHE organizations, require at least ONE primary keyword
+  // For BROAD organizations, be more lenient
+  
+  let primaryMatches = [];
+  for (const keyword of nonprofitProfile.primary_keywords) {
+    if (grantText.includes(keyword.toLowerCase())) {
+      primaryMatches.push(keyword);
+    }
+  }
+  
+  if (nonprofitProfile.specificity_level === 'niche' && primaryMatches.length === 0) {
+    // Niche org with NO primary keywords = max score of 35 (likely irrelevant)
+    const cappedScore = await scoreBasicAlignment(grant, nonprofitProfile);
+    return {
+      score: Math.min(cappedScore, 35),
+      reason: "No primary keyword match - likely not relevant for your specific focus",
+      warning: true,
+      matched_keywords: { primary: [], secondary: [], tertiary: [] }
+    };
+  }
+  
+  // PHASE 3: DEEP SEMANTIC SCORING (Claude API)
+  
+  const semanticScore = await scoreSemanticAlignment(grant, nonprofitProfile);
+  // Returns 0-60 points based on actual mission fit
+  
+  // PHASE 4: KEYWORD DENSITY SCORING
+  
+  let keywordScore = 0;
+  let secondaryMatches = [];
+  let tertiaryMatches = [];
+  
+  // Primary keywords: 5 points each (max 25)
+  keywordScore += Math.min(primaryMatches.length * 5, 25);
+  
+  // Secondary keywords: 2 points each (max 10)
+  for (const keyword of nonprofitProfile.secondary_keywords || []) {
+    if (grantText.includes(keyword.toLowerCase())) {
+      keywordScore += 2;
+      secondaryMatches.push(keyword);
+    }
+  }
+  keywordScore = Math.min(keywordScore, 35); // Primary + secondary capped at 35
+  
+  // Tertiary keywords: 1 point each (max 5)
+  for (const keyword of nonprofitProfile.tertiary_keywords || []) {
+    if (grantText.includes(keyword.toLowerCase())) {
+      keywordScore += 1;
+      tertiaryMatches.push(keyword);
+    }
+  }
+  
+  // PHASE 5: OTHER FACTORS
+  
+  const geoScore = scoreGeographicFit(grant, nonprofitProfile); // 0-10
+  const fundingScore = scoreFundingFit(grant, nonprofitProfile); // 0-5
+  
+  // TOTAL SCORE
+  const totalScore = semanticScore + keywordScore + geoScore + fundingScore;
+  
+  return {
+    score: Math.round(totalScore),
+    breakdown: {
+      semantic_alignment: semanticScore,
+      keyword_match: keywordScore,
+      geographic_fit: geoScore,
+      funding_fit: fundingScore
+    },
+    matched_keywords: {
+      primary: primaryMatches,
+      secondary: secondaryMatches,
+      tertiary: tertiaryMatches
+    },
+    explanation: generateMatchExplanation(totalScore, primaryMatches, semanticScore)
+  };
+}
+
+// SEMANTIC ALIGNMENT (works for any org type)
+async function scoreSemanticAlignment(grant, nonprofitProfile) {
+  const prompt = `
+  You are a grant matching expert. Score how well this grant aligns with this nonprofit's mission.
+  
+  NONPROFIT PROFILE:
+  Organization: ${nonprofitProfile.organization_name}
+  Core Mission: ${nonprofitProfile.core_mission}
+  Primary Focus: ${nonprofitProfile.primary_keywords.join(', ')}
+  Population Served: ${nonprofitProfile.population_served.join(', ')}
+  What They're NOT: ${nonprofitProfile.focus_areas_detailed.not_our_focus.join('; ')}
+  
+  GRANT DETAILS:
+  Title: ${grant.title}
+  Funder: ${grant.funder}
+  Description: ${grant.description}
+  Focus Areas: ${grant.focus_areas || 'Not specified'}
+  Target Population: ${grant.target_population || 'Not specified'}
+  
+  SCORING RUBRIC (0-60 points):
+  55-60: Perfect match - grant explicitly funds this org's exact work
+  45-54: Excellent match - very strong alignment with core mission
+  35-44: Good match - addresses same issues/population, compatible approach  
+  25-34: Moderate match - overlapping focus but not primary alignment
+  15-24: Weak match - tangentially related, different primary focus
+  0-14: Poor match - different sector/population/approach entirely
+  
+  CRITICAL: Look for FALSE POSITIVES
+  - "Safety" grants for workplace/occupational safety ≠ community safety education
+  - "Marine" grants for commercial fishing ≠ recreational boating
+  - "Education" grants for K-12 schools ≠ nonprofit program delivery
+  - "Youth" grants for juvenile justice ≠ youth development programs
+  
+  If the grant is in a completely different sector (commercial vs community, occupational vs educational, international vs domestic), score it 0-15 even if some keywords overlap.
+  
+  Respond ONLY with valid JSON:
+  {
+    "score": 42,
+    "reasoning": "One sentence explaining the alignment or mismatch",
+    "red_flags": ["list any concerns if score < 40"]
+  }
+  `;
+  
+  const response = await callClaudeAPI(prompt);
+  return response.score;
+}
+```
+
+---
+
+**FIX 3: SMART GRANT CATEGORIZATION (Universal)**
+
+When scraping grants, categorize them properly so matching is easier:
+```javascript
+async function categorizeGrantUniversally(grantData) {
+  const prompt = `
+  Categorize this grant precisely. Be specific about what it ACTUALLY funds.
+  
+  Grant: ${JSON.stringify(grantData)}
+  
+  Return ONLY valid JSON:
+  {
+    "primary_sector": "Choose ONE: Education | Health | Environment | Arts & Culture | Human Services | Community Development | Economic Development | Public Safety | Animal Welfare | International | Religion | Science & Technology | Other",
+    
+    "sub_sector": "Be very specific - e.g., 'Marine Safety Education' not just 'Education'",
+    
+    "grant_focus": "2-3 sentence summary of what this actually funds",
+    
+    "target_beneficiaries": ["youth", "families", "seniors", "professionals", "general public", etc],
+    
+    "grant_type": "program" | "operating" | "capital" | "research" | "capacity" | "planning",
+    
+    "context_tags": {
+      "is_occupational": true/false,
+      "is_commercial": true/false,
+      "is_international": true/false,  
+      "is_research_primary": true/false,
+      "is_infrastructure_only": true/false,
+      "is_government_entities_only": true/false,
+      "requires_specific_certification": true/false
+    },
+    
+    "specificity_keywords": [
+      // Extract 10-15 very specific keywords that describe what this funds
+      // NOT generic terms like "community" or "support"
+      // YES specific terms like "watercraft safety training", "meal delivery", "afterschool STEM"
+    ]
+  }
+  
+  BE PRECISE. "Commercial Fishing Occupational Safety" is NOT the same as "Recreational Boating Safety Education"
+  `;
+  
+  return await callClaudeAPI(prompt);
+}
+```
+
+---
+
+**FIX 4: TRANSPARENT MATCH EXPLANATIONS (For Any Org)**
+
+Show users WHY each grant appeared:
+```jsx
+// Grant Card Component
+<GrantCard>
+  <GrantTitle>{grant.title}</GrantTitle>
+  <MatchScore score={grant.score}>
+    {grant.score >= 85 && <Badge color="green">Excellent Match</Badge>}
+    {grant.score >= 70 && grant.score < 85 && <Badge color="blue">Good Match</Badge>}
+    {grant.score >= 50 && grant.score < 70 && <Badge color="yellow">Review Carefully</Badge>}
+    {grant.score < 50 && <Badge color="orange">Weak Match</Badge>}
+  </MatchScore>
+  
+  <MatchExplanation>
+    {grant.matched_keywords.primary.length > 0 && (
+      <div>✓ Matched your primary focus: {grant.matched_keywords.primary.join(', ')}</div>
+    )}
+    
+    {grant.matched_keywords.primary.length === 0 && (
+      <div>⚠️ No direct match to your primary focus keywords</div>
+    )}
+    
+    {grant.breakdown.semantic_alignment < 25 && (
+      <div>⚠️ Different sector: {grant.explanation}</div>
+    )}
+    
+    <ExpandableDetails>
+      Score Breakdown:
+      - Mission alignment: {grant.breakdown.semantic_alignment}/60
+      - Keyword relevance: {grant.breakdown.keyword_match}/35
+      - Geographic fit: {grant.breakdown.geographic_fit}/10
+      - Funding fit: {grant.breakdown.funding_fit}/5
+      
+      Why this might NOT be a good fit:
+      {grant.red_flags?.map(flag => <li>{flag}</li>)}
+    </ExpandableDetails>
+  </MatchExplanation>
+  
+  <Actions>
+    <Button onClick={() => markAsGoodMatch(grant.id)}>👍 This IS relevant</Button>
+    <Button onClick={() => markAsIrrelevant(grant.id)}>👎 Not relevant</Button>
+    <Button onClick={() => generateApplication(grant.id)}>Generate Application</Button>
+  </Actions>
+</GrantCard>
+```
+
+---
+
+**FIX 5: USER FEEDBACK LOOP (Improves Over Time for Each Org)**
+```javascript
+function handleUserFeedback(grantId, feedback, nonprofitId) {
+  // Store: This grant WAS/WASN'T a good match for THIS specific nonprofit
+  
+  db.insert('grant_feedback', {
+    nonprofit_id: nonprofitId,
+    grant_id: grantId,
+    was_relevant: feedback.relevant,
+    user_comment: feedback.comment,
+    original_score: grant.score,
+    timestamp: Date.now()
+  });
+  
+  // Over time, learn:
+  // - If user consistently dismisses grants tagged "research", lower weight for research grants
+  // - If user marks grants with "capacity building" as relevant even when score was 65, boost those
+  // - If certain funders are always irrelevant, start filtering them earlier
+  
+  // After 10+ feedback events, retrain scoring weights for THIS nonprofit
+  if (getFeedbackCount(nonprofitId) >= 10) {
+    await refineMatchingForNonprofit(nonprofitId);
+  }
+}
+```
+
+---
+
+**THE KEY INSIGHT:**
+
+The platform needs to understand that:
+- "Safety" for a boating org ≠ "Safety" for a workplace injury nonprofit
+- "Education" for an arts org ≠ "Education" for a university research program
+- "Youth" for a sports league ≠ "Youth" for a juvenile justice program
+
+The algorithm must capture SPECIFICITY and CONTEXT, not just keyword matching.

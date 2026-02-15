@@ -50,6 +50,20 @@ export const nonprofits = pgTable("nonprofits", {
     scrapedAt: string;
   }>(),
   instagramScrapedAt: timestamp("instagram_scraped_at"),
+  matchingProfile: jsonb("matching_profile").$type<{
+    coreMission: string;
+    specificityLevel: "niche" | "moderate" | "broad";
+    primaryKeywords: string[];
+    secondaryKeywords: string[];
+    tertiaryKeywords: string[];
+    excludedKeywords: string[];
+    notOurFocus: string[];
+    populationServed: string[];
+    sectorTags: string[];
+    uniqueIdentifiers: string[];
+    preferredGrantTypes: string[];
+    avoidGrantTypes: string[];
+  }>(),
   fieldConfidence: jsonb("field_confidence").$type<Record<string, string>>(),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
