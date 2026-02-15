@@ -44,13 +44,15 @@ shared/
 - `POST /api/nonprofit/regenerate-matching-profile` - Regenerate hierarchical matching profile
 - `GET/POST /api/grants` - List/create grants
 - `GET /api/grants/:id` - Single grant
-- `POST /api/grants/discover` - Federal grant discovery (Grants.gov)
-- `POST /api/grants/discover-private` - Private/corporate grant discovery (30+ curated sources)
+- `POST /api/grants/discover-targeted` - Unified targeted discovery (federal + private/corporate combined)
+- `POST /api/grants/discover` - Legacy federal grant discovery (Grants.gov)
+- `POST /api/grants/discover-private` - Legacy private/corporate grant discovery
 - `POST /api/grants/rescore` - Re-score all grants with multi-factor scoring
 - `GET /api/grants/:id/feedback` - Get feedback for a grant
 - `POST /api/grants/:id/feedback` - Submit feedback (thumbs up/down)
 - `GET /api/grant-sources` - List curated grant sources
 - `POST /api/grant-sources` - Add custom grant source
+- `POST /api/grant-sources/ingest` - Scrape URL, extract funder info, add to sources
 - `DELETE /api/grant-sources/:id` - Remove grant source
 - `GET/POST /api/documents` - List/upload documents
 - `POST /api/documents/upload` - File upload (multipart)
@@ -75,10 +77,10 @@ shared/
 5. **Narrative Blocks** - Extracted advocacy/policy, partnerships, impact, programs overview, and organizational history shown on profile page
 6. **Grant Dashboard** - Stats, top matches, upcoming deadlines
 7. **Calendar View** - FullCalendar with color-coded grant deadlines
-8. **Grant Filtering** - Search, score slider, focus areas, funder type, deadline filters
+8. **Grant Filtering** - Search, score slider, focus areas, funder type, source type (Government/Foundation/Corporate/Community), deadline filters
 9. **Batch Application Generation** - Select multiple grants, generate applications via Claude
 10. **Application Review** - Edit generated responses, change status, download
-11. **Multi-Source Discovery** - Federal (Grants.gov) + private/corporate from 30+ curated sources including Walmart, Google.org, Ford, Kellogg, MacArthur, REI, Patagonia, EPA, NOAA, BoatUS, and Florida-specific sources
+11. **Unified Targeted Discovery** - Single "Discover Grants" button combines federal (Grants.gov) + private/corporate into one smart pipeline. AI generates 4-tier targeted search queries (high/medium/low priority + location-specific) from nonprofit's exact profile. AI also identifies 15-30 relevant foundations/corporate givers based on profile. Users can add custom sources via URL ingestion. Old endpoints remain for backwards compatibility.
 12. **Multi-Factor Scoring** - 5-component scoring (Mission 40pts, Keywords 20pts, Geography 15pts, Funding Fit 15pts, Success Probability 10pts) with hard exclude filters
 13. **Hierarchical Matching Profile** - AI generates a structured `matchingProfile` JSONB stored on nonprofit: coreMission, specificityLevel (niche/moderate/broad), primaryKeywords (5-15 must-match), secondaryKeywords (10-20 related), tertiaryKeywords (10-25 broader), excludedKeywords, notOurFocus descriptions, populationServed, sectorTags, uniqueIdentifiers, preferredGrantTypes, avoidGrantTypes. Auto-generated during profile extraction, can be regenerated via API.
 14. **Primary Keyword Gating** - For niche orgs, grants without ANY primary keyword match are capped at 15 points max. For moderate orgs, capped at 30 points. Additional cap: if both mission < 10 AND keywords < 5, total capped at 20. Prevents irrelevant grants from scoring high.

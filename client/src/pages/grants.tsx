@@ -35,6 +35,8 @@ import {
   BarChart3,
   Eye,
   EyeOff,
+  Plus,
+  Link,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import {
@@ -370,8 +372,9 @@ interface DiscoveryResult {
   message: string;
   totalSearched: number;
   newGrants: number;
-  alreadyExisted: number;
+  alreadyExisted?: number;
   searchQueries: string[];
+  sourcesUsed?: string[];
   scoreDistribution: { perfect: number; strong: number; worth: number; longshot: number };
 }
 
@@ -381,6 +384,7 @@ export default function Grants() {
   const [minScore, setMinScore] = useState([0]);
   const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
   const [funderType, setFunderType] = useState<string>("all");
+  const [sourceType, setSourceType] = useState<string>("all");
   const [deadlineFilter, setDeadlineFilter] = useState<string>("all");
   const [selectedGrants, setSelectedGrants] = useState<Set<number>>(new Set());
   const [detailGrant, setDetailGrant] = useState<Grant | null>(null);
@@ -389,6 +393,8 @@ export default function Grants() {
   const [genProgress, setGenProgress] = useState({ current: 0, total: 0 });
   const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResult | null>(null);
   const [showLowScores, setShowLowScores] = useState(false);
+  const [showAddSource, setShowAddSource] = useState(false);
+  const [addSourceUrl, setAddSourceUrl] = useState("");
 
   const { data: grants, isLoading } = useQuery<Grant[]>({
     queryKey: ["/api/grants"],
@@ -396,7 +402,7 @@ export default function Grants() {
 
   const discoverMutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/grants/discover");
+      const res = await apiRequest("POST", "/api/grants/discover-targeted");
       return res.json();
     },
     onSuccess: (data: DiscoveryResult) => {
@@ -408,31 +414,8 @@ export default function Grants() {
       toast({
         title: "Grant Discovery Complete",
         description: topMatches > 0
-          ? `Found ${data.newGrants} grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
+          ? `Found ${data.newGrants} new grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
           : `Found ${data.newGrants} grants. Consider updating your profile to improve match quality.`,
-      });
-    },
-    onError: (err: Error) => {
-      toast({ title: "Discovery Error", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const discoverPrivateMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/grants/discover-private");
-      return res.json();
-    },
-    onSuccess: (data: DiscoveryResult) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
-      setDiscoveryResult(data);
-      const dist = data.scoreDistribution;
-      const topMatches = dist.perfect + dist.strong + dist.worth;
-      toast({
-        title: "Private Grant Discovery Complete",
-        description: topMatches > 0
-          ? `Found ${data.newGrants} grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
-          : `Found ${data.newGrants} grants from private/corporate sources.`,
       });
     },
     onError: (err: Error) => {
@@ -455,6 +438,29 @@ export default function Grants() {
     },
     onError: (err: Error) => {
       toast({ title: "Re-score Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const ingestSourceMutation = useMutation({
+    mutationFn: async (url: string) => {
+      const res = await apiRequest("POST", "/api/grant-sources/ingest", { url });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/grant-sources"] });
+      setShowAddSource(false);
+      setAddSourceUrl("");
+      const grantsFound = data.grantsFound || 0;
+      toast({
+        title: "Source Added",
+        description: grantsFound > 0
+          ? `Added "${data.source?.name || "New Source"}" and found ${grantsFound} grant${grantsFound !== 1 ? "s" : ""}. Future discoveries will include this source.`
+          : `Added "${data.source?.name || "New Source"}". Future discoveries will include this source.`,
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Error analyzing source", description: err.message, variant: "destructive" });
     },
   });
 
@@ -492,6 +498,12 @@ export default function Grants() {
       if (!showLowScores && g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 40) return false;
       if (selectedAreas.length > 0 && (!g.focusAreas || !g.focusAreas.some((a) => selectedAreas.includes(a)))) return false;
       if (funderType !== "all" && g.funderType !== funderType) return false;
+      if (sourceType !== "all") {
+        if (sourceType === "government" && g.source !== "grants.gov") return false;
+        if (sourceType === "foundation" && g.funderType !== "Foundation") return false;
+        if (sourceType === "corporate" && g.funderType !== "Private/Corporate") return false;
+        if (sourceType === "community" && g.funderType !== "Community") return false;
+      }
       if (deadlineFilter !== "all" && g.deadline) {
         const daysLeft = Math.ceil((new Date(g.deadline).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
         if (deadlineFilter === "7" && daysLeft > 7) return false;
@@ -500,7 +512,7 @@ export default function Grants() {
       }
       return true;
     });
-  }, [grants, search, minScore, selectedAreas, funderType, deadlineFilter, showLowScores]);
+  }, [grants, search, minScore, selectedAreas, funderType, sourceType, deadlineFilter, showLowScores]);
 
   return (
     <div className="p-6 space-y-4 max-w-7xl mx-auto">
@@ -547,28 +559,23 @@ export default function Grants() {
           )}
           <Button
             variant="outline"
-            onClick={() => discoverPrivateMutation.mutate()}
-            disabled={discoverPrivateMutation.isPending || discoverMutation.isPending}
-            data-testid="button-discover-private"
+            onClick={() => setShowAddSource(true)}
+            data-testid="button-add-source"
           >
-            {discoverPrivateMutation.isPending ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <Search className="w-4 h-4 mr-2" />
-            )}
-            {discoverPrivateMutation.isPending ? "Searching Web..." : "Private Grants"}
+            <Plus className="w-4 h-4 mr-2" />
+            Add Source
           </Button>
           <Button
             onClick={() => discoverMutation.mutate()}
-            disabled={discoverMutation.isPending || discoverPrivateMutation.isPending}
+            disabled={discoverMutation.isPending}
             data-testid="button-discover-grants"
           >
             {discoverMutation.isPending ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
             ) : (
-              <Globe className="w-4 h-4 mr-2" />
+              <Sparkles className="w-4 h-4 mr-2" />
             )}
-            {discoverMutation.isPending ? "Searching Grants.gov..." : "Federal Grants"}
+            {discoverMutation.isPending ? "Discovering..." : "Discover Grants"}
           </Button>
         </div>
       </div>
@@ -580,10 +587,10 @@ export default function Grants() {
               <Loader2 className="w-5 h-5 animate-spin text-primary" />
               <div className="flex-1">
                 <p className="text-sm font-medium">
-                  Discovering grants matching your profile...
+                  Discovering grants tailored to your profile...
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  AI is generating targeted search queries, searching Grants.gov, then scoring each result for relevance. This may take a couple of minutes.
+                  AI is building targeted search queries from your profile, searching federal databases and relevant foundations/corporate funders, then scoring each result. This may take a few minutes.
                 </p>
               </div>
             </div>
@@ -591,25 +598,7 @@ export default function Grants() {
         </Card>
       )}
 
-      {discoverPrivateMutation.isPending && (
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <Loader2 className="w-5 h-5 animate-spin text-primary" />
-              <div className="flex-1">
-                <p className="text-sm font-medium">
-                  Searching for private & corporate grants...
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  AI is generating search queries, scanning the web for corporate giving programs, foundations, and private funders, then extracting real grant opportunities. This may take a few minutes.
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {discoveryResult && !discoverMutation.isPending && !discoverPrivateMutation.isPending && (
+      {discoveryResult && !discoverMutation.isPending && (
         <Card>
           <CardContent className="p-4">
             <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -648,10 +637,17 @@ export default function Grants() {
                     </span>
                   )}
                 </div>
+                {discoveryResult.sourcesUsed && discoveryResult.sourcesUsed.length > 0 && (
+                  <div className="mt-1">
+                    <p className="text-[11px] text-muted-foreground" data-testid="text-sources-used">
+                      Sources: {discoveryResult.sourcesUsed.slice(0, 8).join(", ")}{discoveryResult.sourcesUsed.length > 8 ? ` +${discoveryResult.sourcesUsed.length - 8} more` : ""}
+                    </p>
+                  </div>
+                )}
                 {discoveryResult.searchQueries && discoveryResult.searchQueries.length > 0 && (
                   <div className="mt-1">
                     <p className="text-[11px] text-muted-foreground" data-testid="text-search-queries">
-                      Searched: {discoveryResult.searchQueries.join(" | ")}
+                      Queries: {discoveryResult.searchQueries.slice(0, 5).join(" | ")}{discoveryResult.searchQueries.length > 5 ? ` +${discoveryResult.searchQueries.length - 5} more` : ""}
                     </p>
                   </div>
                 )}
@@ -701,7 +697,7 @@ export default function Grants() {
         >
           <Filter className="w-3 h-3 mr-1.5" />
           Filters
-          {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
+          {(selectedAreas.length > 0 || funderType !== "all" || sourceType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
             <Badge variant="secondary" className="ml-1.5 text-[10px]">
               Active
             </Badge>
@@ -724,7 +720,7 @@ export default function Grants() {
       {showFilters && (
         <Card>
           <CardContent className="p-4">
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
               <div>
                 <label className="text-xs font-medium text-muted-foreground mb-2 block">
                   Minimum Match Score: {minScore[0]}
@@ -737,6 +733,23 @@ export default function Grants() {
                   step={5}
                   data-testid="slider-min-score"
                 />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground mb-2 block">
+                  Source Type
+                </label>
+                <Select value={sourceType} onValueChange={setSourceType}>
+                  <SelectTrigger data-testid="select-source-type">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Sources</SelectItem>
+                    <SelectItem value="government">Government</SelectItem>
+                    <SelectItem value="foundation">Foundations</SelectItem>
+                    <SelectItem value="corporate">Corporate</SelectItem>
+                    <SelectItem value="community">Community</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div>
                 <label className="text-xs font-medium text-muted-foreground mb-2 block">
@@ -793,7 +806,7 @@ export default function Grants() {
                 </ScrollArea>
               </div>
             </div>
-            {(selectedAreas.length > 0 || funderType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
+            {(selectedAreas.length > 0 || funderType !== "all" || sourceType !== "all" || deadlineFilter !== "all" || minScore[0] > 0) && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -802,6 +815,7 @@ export default function Grants() {
                   setMinScore([0]);
                   setSelectedAreas([]);
                   setFunderType("all");
+                  setSourceType("all");
                   setDeadlineFilter("all");
                 }}
                 data-testid="button-clear-filters"
@@ -853,24 +867,33 @@ export default function Grants() {
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
             {grants && grants.length === 0 ? (
               <>
-                <Globe className="w-10 h-10 text-muted-foreground mb-3" />
+                <Sparkles className="w-10 h-10 text-muted-foreground mb-3" />
                 <p className="text-sm font-medium">No grants discovered yet</p>
                 <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                  Click "Discover Grants" to search Grants.gov for real federal grants that match your nonprofit's profile
+                  Click "Discover Grants" to search federal, foundation, and corporate grant sources tailored to your nonprofit's profile
                 </p>
-                <Button
-                  className="mt-4"
-                  onClick={() => discoverMutation.mutate()}
-                  disabled={discoverMutation.isPending}
-                  data-testid="button-discover-empty"
-                >
-                  {discoverMutation.isPending ? (
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  ) : (
-                    <Globe className="w-4 h-4 mr-2" />
-                  )}
-                  Discover Grants
-                </Button>
+                <div className="flex items-center gap-2 mt-4">
+                  <Button
+                    onClick={() => discoverMutation.mutate()}
+                    disabled={discoverMutation.isPending}
+                    data-testid="button-discover-empty"
+                  >
+                    {discoverMutation.isPending ? (
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4 mr-2" />
+                    )}
+                    Discover Grants
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setShowAddSource(true)}
+                    data-testid="button-add-source-empty"
+                  >
+                    <Plus className="w-4 h-4 mr-2" />
+                    Add a Source
+                  </Button>
+                </div>
               </>
             ) : (
               <>
@@ -897,6 +920,52 @@ export default function Grants() {
               generatingApps={generatingApps}
             />
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showAddSource} onOpenChange={setShowAddSource}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add Grant Source</DialogTitle>
+            <DialogDescription>
+              Paste the URL of a grant, foundation, or funder you found. The system will analyze the page, extract grant information, and include this source in future discoveries.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Link className="w-4 h-4 text-muted-foreground shrink-0" />
+              <Input
+                placeholder="https://example.org/grants..."
+                value={addSourceUrl}
+                onChange={(e) => setAddSourceUrl(e.target.value)}
+                data-testid="input-add-source-url"
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Works with foundation websites, corporate giving pages, government grant listings, and specific grant program pages.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => { setShowAddSource(false); setAddSourceUrl(""); }}
+              data-testid="button-cancel-add-source"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => ingestSourceMutation.mutate(addSourceUrl)}
+              disabled={!addSourceUrl.trim() || ingestSourceMutation.isPending}
+              data-testid="button-submit-add-source"
+            >
+              {ingestSourceMutation.isPending ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4 mr-2" />
+              )}
+              {ingestSourceMutation.isPending ? "Analyzing..." : "Analyze & Add"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

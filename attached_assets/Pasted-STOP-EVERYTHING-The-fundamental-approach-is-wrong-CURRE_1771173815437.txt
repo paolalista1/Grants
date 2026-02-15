@@ -1,0 +1,333 @@
+STOP EVERYTHING. The fundamental approach is wrong.
+
+CURRENT (BROKEN) APPROACH:
+1. Scrape every grant database generically
+2. Download thousands of grants
+3. Try to filter with matching algorithm
+4. Result: 164 grants, 163 irrelevant
+
+NEW APPROACH:
+1. Use nonprofit's specific profile to build TARGETED searches
+2. Only scrape grants that are likely relevant from the start
+3. Drastically reduce volume, increase quality
+4. Result: 20-50 grants, 15-20 highly relevant
+
+---
+
+**STEP 1: MERGE FEDERAL AND PRIVATE INTO ONE "GRANTS" VIEW**
+
+Remove the separate tabs. User doesn't care if it's federal or private - they care if it's RELEVANT.
+```javascript
+// Replace separate tabs with unified view + filter
+<GrantsPage>
+  <SearchBar placeholder="Search grants..." />
+  
+  <Filters>
+    <Dropdown label="Source Type">
+      <Option value="all">All Sources</Option>
+      <Option value="foundation">Foundations</Option>
+      <Option value="corporate">Corporate</Option>
+      <Option value="government">Government</Option>
+      <Option value="community">Community Foundations</Option>
+    </Dropdown>
+    
+    <Dropdown label="Match Quality">
+      <Option value="excellent">Excellent Match (80+)</Option>
+      <Option value="good">Good Match (60-79)</Option>
+      <Option value="all">Show All</Option>
+    </Dropdown>
+  </Filters>
+  
+  <GrantsList>
+    {/* All grants mixed together, sorted by match score */}
+  </GrantsList>
+</GrantsPage>
+```
+
+---
+
+**STEP 2: BUILD SMART, TARGETED SEARCH QUERIES**
+
+Instead of scraping everything, build specific search queries based on nonprofit profile:
+```javascript
+function buildTargetedSearchQueries(nonprofitProfile) {
+  // For Lucy Fernandez Foundation (boating safety):
+  
+  const queries = [];
+  
+  // QUERY 1: Exact mission match
+  queries.push({
+    query: `"boating safety" OR "water safety" OR "marine safety" youth education Florida`,
+    priority: "high",
+    expected_results: "10-20 highly relevant"
+  });
+  
+  // QUERY 2: Adjacent/related areas
+  queries.push({
+    query: `"drowning prevention" OR "watercraft safety" youth programs Florida`,
+    priority: "medium",
+    expected_results: "5-15 moderately relevant"
+  });
+  
+  // QUERY 3: Broader but filtered
+  queries.push({
+    query: `youth safety education Florida NOT (fire OR aviation OR workplace OR occupational)`,
+    priority: "low",
+    expected_results: "10-30 potentially relevant"
+  });
+  
+  // QUERY 4: Funder-specific (target funders known to fund this work)
+  queries.push({
+    query: `"community foundation" Florida youth safety`,
+    priority: "medium",
+    expected_results: "20-40 geographically relevant"
+  });
+  
+  return queries;
+}
+
+// CRITICAL: Use these targeted queries instead of generic scraping
+async function runTargetedScraping(nonprofitProfile) {
+  const queries = buildTargetedSearchQueries(nonprofitProfile);
+  const allGrants = [];
+  
+  for (const queryObj of queries) {
+    // Run this specific query across multiple databases
+    const results = await searchMultipleDatabases(queryObj.query);
+    allGrants.push(...results);
+  }
+  
+  // Deduplicate
+  const uniqueGrants = deduplicateGrants(allGrants);
+  
+  // Now score only this curated set
+  return uniqueGrants;
+}
+```
+
+---
+
+**STEP 3: FIX THE PRIVATE GRANTS SCRAPER**
+
+Right now "Private Grants" probably just scrapes foundation websites generically. Instead:
+```javascript
+// CURRENT (BROKEN): Scrape all foundations
+async function scrapeFoundations() {
+  const foundations = getAllFoundations(); // Thousands of them
+  foundations.forEach(f => scrapeEverything(f.website)); // Too broad
+}
+
+// NEW (SMART): Target foundations by focus area
+async function scrapeRelevantFoundations(nonprofitProfile) {
+  // Step 1: Identify foundation categories that match nonprofit
+  const relevantCategories = mapNonprofitToFoundationCategories(nonprofitProfile);
+  // For boating org: ["Youth Development", "Water Safety", "Recreation", "Environmental Education", "Florida Foundations"]
+  
+  // Step 2: Get foundations in those categories only
+  const targetFoundations = await getFoundationsByCategory(relevantCategories);
+  // Returns: ~50-100 foundations instead of 10,000
+  
+  // Step 3: Scrape only those foundation websites
+  for (const foundation of targetFoundations) {
+    const grants = await scrapeFoundationGrants(foundation);
+    // Only store if grant is actually open/active
+    if (grants.deadline > Date.now() && grants.accepting_applications) {
+      saveGrant(grants);
+    }
+  }
+}
+
+// SPECIFIC EXAMPLE for boating org:
+const BOATING_SAFETY_RELEVANT_FOUNDATIONS = [
+  "National Marine Sanctuary Foundation",
+  "Boat US Foundation",
+  "BoatSafe Kids",
+  "Water Safety Foundation", 
+  "Florida Fish and Wildlife Foundation",
+  "Community Foundations in Florida coastal counties",
+  "Corporate foundations: West Marine, Bass Pro Shops, Yamaha, Mercury Marine"
+];
+
+// Start with THESE instead of scraping every foundation in America
+```
+
+---
+
+**STEP 4: ADD CURATED GRANT SOURCE LISTS BY NONPROFIT TYPE**
+
+Build a library of "if nonprofit is X type, search Y sources":
+```javascript
+const GRANT_SOURCE_LIBRARY = {
+  "water_safety_education": {
+    foundations: [
+      "National Marine Sanctuary Foundation",
+      "Boat US Foundation",
+      "Ocean Conservancy grants",
+      "Coastal America Foundation"
+    ],
+    corporate: [
+      "West Marine Community Grants",
+      "Bass Pro Shops Outdoor Fund",
+      "Yamaha Marine Group",
+      "Brunswick Foundation"
+    ],
+    government: [
+      "NOAA grants (filter for education)",
+      "State boating safety programs",
+      "Fish & Wildlife grants (filter for education/outreach)"
+    ]
+  },
+  
+  "youth_education": {
+    foundations: [
+      "Youth development foundations in user's state",
+      "After-school program funders",
+      "Character education foundations"
+    ],
+    corporate: [
+      "Target Community Grants",
+      "Walmart Local Community Grants",
+      "State Farm Youth Advisory Boards"
+    ]
+  },
+  
+  // System detects: This nonprofit is "water_safety_education" + "youth_education"
+  // Scrapes ONLY those curated sources
+};
+
+function identifyRelevantSources(nonprofitProfile) {
+  const types = detectNonprofitTypes(nonprofitProfile);
+  // Returns: ["water_safety_education", "youth_education", "florida_based"]
+  
+  const sources = [];
+  types.forEach(type => {
+    sources.push(...GRANT_SOURCE_LIBRARY[type]);
+  });
+  
+  return sources; // ~30-50 curated sources instead of 500 generic ones
+}
+```
+
+---
+
+**STEP 5: IMPLEMENT "SMART SCRAPING SCHEDULE"**
+
+Don't scrape everything daily. Different sources update at different frequencies:
+```javascript
+const SCRAPING_SCHEDULE = {
+  "Grants.gov": {
+    frequency: "weekly", // Federal grants don't change daily
+    filter: "education OR youth OR safety, exclude research/SBIR",
+    max_results: 50
+  },
+  
+  "Foundation Directory": {
+    frequency: "monthly", // Foundation focus areas don't change often
+    action: "update foundation list, scrape individual foundation websites weekly"
+  },
+  
+  "Corporate giving pages": {
+    frequency: "monthly", // Application cycles are usually quarterly
+    sources: corporate_list_for_this_nonprofit
+  },
+  
+  "Community foundations (Florida)": {
+    frequency: "weekly", // More frequent, local, and relevant
+    priority: "high"
+  }
+};
+```
+
+---
+
+**STEP 6: ADD MANUAL "TEACH THE SYSTEM" FEATURE**
+
+Let users directly add grant sources:
+```jsx
+<AddGrantSource>
+  <Input placeholder="Paste a URL to a grant you found manually" />
+  <Button onClick={analyzeAndAddSource}>Analyze & Add</Button>
+  
+  {/* System uses Claude to:
+      1. Scrape the grant details
+      2. Identify the funder
+      3. Find other grants from same funder
+      4. Add funder to curated source list
+      5. Auto-scrape going forward */}
+</AddGrantSource>
+
+// Example: User finds a great grant from "XYZ Marine Foundation"
+// System: "Thanks! I found 3 other open grants from XYZ Marine and added them to your list. I'll check their website weekly for new opportunities."
+```
+
+---
+
+**THE CORE INSIGHT:**
+
+You're trying to **filter after scraping** (scrape everything, then filter). 
+
+You need to **filter BEFORE scraping** (only scrape what's likely relevant).
+
+Think of it like this:
+- **Current approach:** Drink from a fire hose, try to filter the water you want
+- **New approach:** Turn off the fire hose, turn on a targeted faucet
+
+---
+
+**IMMEDIATE REPLIT PROMPT:**
+COMPLETE ARCHITECTURE REDESIGN NEEDED:
+PROBLEM: We're scraping too broadly and trying to filter after. This gives us 164 grants with 163 irrelevant.
+SOLUTION: Scrape narrowly and intelligently from the start.
+CHANGES TO IMPLEMENT:
+
+MERGE "Federal Grants" and "Private Grants" tabs into ONE unified "Grants" view
+
+User doesn't care about the source type, they care about relevance
+Add source type as a FILTER, not a separate view
+
+
+IMPLEMENT TARGETED SCRAPING:
+
+Use nonprofit profile to build 3-5 specific search queries
+Query examples for boating safety org:
+
+"boating safety youth education Florida"
+"water safety drowning prevention"
+"marine education community programs"
+
+
+Run these targeted queries across databases instead of generic scraping
+
+
+BUILD CURATED SOURCE LISTS:
+
+Create a library mapping nonprofit types to relevant funders
+Example: If nonprofit = "water safety education", only scrape:
+
+Marine-focused foundations
+Boating industry corporate giving
+Coastal state community foundations
+Relevant government programs (NOT research grants)
+
+
+
+
+QUALITY OVER QUANTITY:
+
+Goal: 20-50 grants with 15-20 highly relevant
+NOT: 164 grants with 1 relevant
+Better to miss some grants than overwhelm with garbage
+
+
+ADD "ADD GRANT SOURCE" FEATURE:
+
+User pastes URL of grant they found
+System analyzes, extracts funder, finds related grants
+Adds funder to curated list for future scraping
+
+
+
+PRIORITY: Fix the scraping strategy BEFORE improving the matching algorithm.
+No amount of smart matching can fix fundamentally wrong data sources.
+Implement these changes and retest with the boating safety nonprofit profile.
+Target result: 30-40 total grants, 20+ scoring above 60.
