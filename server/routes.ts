@@ -733,7 +733,7 @@ Create a matching profile with these fields:
 
 5. **tertiaryKeywords** - 10-25 broader terms that could indicate tangential relevance. For a boating safety org: "public safety", "community education", "legislative advocacy", "youth programs", "nonprofit capacity building".
 
-6. **excludedKeywords** - Terms that when found in a grant title/description should DEFINITELY exclude it. Be specific. Examples for a boating safety org: "commercial fishing", "fisheries management", "embassy", "diplomatic", "tribal sovereignty", "mining", "agriculture commodity".
+6. **excludedKeywords** - Terms that when found in a grant title/description should DEFINITELY exclude it. Be VERY aggressive here — include 30-50+ terms. Think about EVERY sector/field this org does NOT work in. Examples for a boating safety org: "commercial fishing", "fisheries management", "embassy", "diplomatic", "tribal sovereignty", "mining", "agriculture", "aviation", "aerospace", "defense", "military", "healthcare", "medical", "pharmaceutical", "cybersecurity", "artificial intelligence", "machine learning", "fire science", "law enforcement equipment", "workforce development", "economic development", "small business", "entrepreneurship", "technology transfer", "commercialization", "university research", "academic research", "sbir", "sttr", "energy research", "nuclear", "semiconductor", "quantum computing", "clinical trial", "food safety", "animal husbandry", "livestock".
 
 7. **notOurFocus** - Broader descriptions of what this org does NOT do, used for semantic filtering. Examples: "We do not work in commercial fishing, aquaculture, or fisheries management", "We are not involved in international diplomacy or embassy operations", "We do not provide healthcare or medical services".
 
@@ -767,12 +767,78 @@ Return ONLY valid JSON, no markdown.`
   return null;
 }
 
+const RED_FLAG_PHRASES = [
+  "sbir", "sttr", "phase i", "phase ii",
+  "department of defense", "dod contract", "darpa", "navy research",
+  "commercialization", "technology transfer", "tech transfer",
+  "artificial intelligence research", "machine learning research", "ai research",
+  "cybersecurity research", "cyber defense",
+  "aviation safety research", "faa research", "aviation research",
+  "fire science", "fire prevention research", "wildfire research",
+  "academic research grant", "university research grant",
+  "national science foundation research",
+  "defense r&d", "defense research",
+  "military contract", "military research",
+  "nuclear research", "nuclear energy",
+  "pharmaceutical", "clinical trial",
+  "mining research", "mineral extraction",
+  "space exploration", "aerospace research",
+  "semiconductor", "quantum computing",
+];
+
+const BENEFICIARY_INCOMPATIBLES = [
+  { grantPop: "researchers", nonprofitExcludes: ["youth", "families", "general public", "recreational boaters", "students"] },
+  { grantPop: "universities", nonprofitExcludes: ["youth", "families", "community", "recreational boaters"] },
+  { grantPop: "small businesses", nonprofitExcludes: ["individuals", "families", "youth", "students"] },
+  { grantPop: "government entities", nonprofitExcludes: ["community", "individuals", "families"] },
+  { grantPop: "military personnel", nonprofitExcludes: ["civilians", "youth", "families", "recreational boaters"] },
+  { grantPop: "commercial entities", nonprofitExcludes: ["nonprofit sector", "community", "individuals"] },
+  { grantPop: "law enforcement", nonprofitExcludes: ["youth", "families", "recreational boaters", "students"] },
+  { grantPop: "tribal nations", nonprofitExcludes: ["recreational boaters", "students"] },
+];
+
+function checkBeneficiaryAlignment(
+  grantText: string,
+  nonprofitPopulation: string[]
+): { aligned: boolean; reason: string } {
+  if (!nonprofitPopulation || nonprofitPopulation.length === 0) return { aligned: true, reason: "" };
+  const popLower = nonprofitPopulation.map(p => p.toLowerCase());
+
+  for (const incomp of BENEFICIARY_INCOMPATIBLES) {
+    if (grantText.includes(incomp.grantPop)) {
+      const hasOverlap = incomp.nonprofitExcludes.some(exc =>
+        popLower.some(p => p.includes(exc))
+      );
+      if (hasOverlap) {
+        return {
+          aligned: false,
+          reason: `Grant targets "${incomp.grantPop}" — your org serves ${nonprofitPopulation.join(", ")}`
+        };
+      }
+    }
+  }
+  return { aligned: true, reason: "" };
+}
+
 function applyHardFilters(
   grant: { title: string; description?: string | null; eligibility?: string | null; geographicScope?: string | null; statesEligible?: string[] | null; amountMin?: number | null; amountMax?: number | null },
   nonprofit: { serviceArea?: string[] | null; annualBudget?: number | null; excludeKeywords?: string[] | null; matchingProfile?: any }
 ): { pass: boolean; reason: string } {
   const mp = nonprofit.matchingProfile;
   const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
+
+  for (const phrase of RED_FLAG_PHRASES) {
+    if (grantText.includes(phrase)) {
+      return { pass: false, reason: `Auto-rejected: contains red flag "${phrase}" (research/commercial/government-only grant)` };
+    }
+  }
+
+  if (mp?.populationServed?.length) {
+    const benCheck = checkBeneficiaryAlignment(grantText, mp.populationServed);
+    if (!benCheck.aligned) {
+      return { pass: false, reason: benCheck.reason };
+    }
+  }
 
   const allExclusions: string[] = [];
   if (nonprofit.excludeKeywords?.length) {
@@ -1022,7 +1088,7 @@ async function scoreMissionAlignment(
       max_tokens: 512,
       messages: [{
         role: "user",
-        content: `Score how well this grant aligns with this nonprofit's mission on a scale of 0-40.
+        content: `You are a VERY STRICT grant matching expert. Your job is to REJECT bad matches, not force connections.
 
 NONPROFIT:
 ${profileSummary}
@@ -1033,21 +1099,26 @@ ${grant.funder ? `Funder: ${grant.funder}` : ""}
 Description: ${(grant.description || "").slice(0, 1000)}
 ${grant.focusAreas?.length ? `Focus Areas: ${grant.focusAreas.join(", ")}` : ""}
 
-Scoring guide:
-- 35-40: Direct, strong alignment - grant specifically funds the type of work this nonprofit does
-- 25-34: Good alignment - serves same population or addresses same core issues
-- 15-24: Moderate - some overlap but requires stretching to connect
-- 5-14: Weak - mostly different focus but some tangential connection
-- 0-4: No alignment - completely different field or population
+STRICT SCORING (0-40):
+- 35-40: PERFECT — Grant explicitly funds this org's exact type of work
+- 25-34: EXCELLENT — Very strong direct alignment with their specific mission
+- 15-24: DECENT — Clear alignment, compatible mission and population
+- 8-14: WEAK — Some tangential overlap but fundamentally different primary focus
+- 0-7: IRRELEVANT — Completely different sector, population, or work type
 
-FALSE POSITIVE AWARENESS - Be especially careful about these common traps:
-- A grant mentioning "water" does NOT automatically match a "boating safety" org — water infrastructure, water quality, clean drinking water are different fields
-- A grant mentioning "safety" does NOT automatically match — workplace safety, food safety, cyber safety are different from boating/water safety
-- A grant mentioning "education" does NOT automatically match every education-related org — the SUBJECT of education matters
-- A grant for "marine" could mean marine biology research, commercial fishing, or recreational boating — distinguish carefully
-- Generic grants for "nonprofits" or "community organizations" DO match broadly, but score them lower (15-24) unless they specifically fund this type of work
+AUTO-SCORE 0-7 IF ANY OF THESE ARE TRUE:
+- Grant is for research/universities and nonprofit does direct community services
+- Grant is for businesses/commercialization and nonprofit serves individuals/families
+- Grant is for government entities only
+- Grant focus is in a completely different sector (aviation ≠ boating, fire science ≠ water safety, AI ≠ education, healthcare ≠ boating, defense ≠ community)
+- Target populations don't overlap (researchers ≠ youth/families, military ≠ recreational boaters)
+- Grant is an SBIR/STTR or R&D program (these are for businesses, not nonprofits)
+- Grant requires commercial products, patents, or technology development
 
-Consider: Would this grant actually fund their SPECIFIC programs? Same population served? Same SPECIFIC issues addressed? Is the connection direct or a stretch?
+BE RUTHLESS. If there's no DIRECT, CONCRETE connection to their specific work, score 0-10.
+Do NOT try to find creative similarities. "Public safety" does not equal "boating safety." "Water" does not equal "boating." "Education" alone does not match unless it's the SAME subject.
+
+A score of 15+ means you could explain to the nonprofit director exactly HOW this grant would fund their SPECIFIC programs. If you can't do that, score under 15.
 
 Return ONLY JSON: {"score": NUMBER, "reason": "1-2 sentence explanation"}`
       }],
@@ -1125,12 +1196,16 @@ async function calculateMultiFactorScore(
 
   if (hasPrimaryKeywords && !hasPrimaryMatch) {
     if (specificityLevel === "niche") {
-      totalScore = Math.min(totalScore, 30);
+      totalScore = Math.min(totalScore, 15);
       primaryGated = true;
     } else if (specificityLevel === "moderate") {
-      totalScore = Math.min(totalScore, 45);
+      totalScore = Math.min(totalScore, 30);
       primaryGated = true;
     }
+  }
+
+  if (missionResult.score < 10 && keywordResult.score < 5) {
+    totalScore = Math.min(totalScore, 20);
   }
 
   const clampedScore = Math.max(0, Math.min(100, totalScore));

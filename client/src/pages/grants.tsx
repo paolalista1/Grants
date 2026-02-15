@@ -33,6 +33,8 @@ import {
   MapPin,
   TrendingUp,
   BarChart3,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import {
@@ -386,6 +388,7 @@ export default function Grants() {
   const [generatingApps, setGeneratingApps] = useState(false);
   const [genProgress, setGenProgress] = useState({ current: 0, total: 0 });
   const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResult | null>(null);
+  const [showLowScores, setShowLowScores] = useState(false);
 
   const { data: grants, isLoading } = useQuery<Grant[]>({
     queryKey: ["/api/grants"],
@@ -476,11 +479,17 @@ export default function Grants() {
     },
   });
 
+  const hiddenLowScoreCount = useMemo(() => {
+    if (!grants) return 0;
+    return grants.filter(g => g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 40).length;
+  }, [grants]);
+
   const filtered = useMemo(() => {
     if (!grants) return [];
     return grants.filter((g) => {
       if (search && !g.title.toLowerCase().includes(search.toLowerCase()) && !g.funder.toLowerCase().includes(search.toLowerCase())) return false;
       if (g.matchScore !== null && g.matchScore !== undefined && g.matchScore < minScore[0]) return false;
+      if (!showLowScores && g.matchScore !== null && g.matchScore !== undefined && g.matchScore < 40) return false;
       if (selectedAreas.length > 0 && (!g.focusAreas || !g.focusAreas.some((a) => selectedAreas.includes(a)))) return false;
       if (funderType !== "all" && g.funderType !== funderType) return false;
       if (deadlineFilter !== "all" && g.deadline) {
@@ -491,7 +500,7 @@ export default function Grants() {
       }
       return true;
     });
-  }, [grants, search, minScore, selectedAreas, funderType, deadlineFilter]);
+  }, [grants, search, minScore, selectedAreas, funderType, deadlineFilter, showLowScores]);
 
   return (
     <div className="p-6 space-y-4 max-w-7xl mx-auto">
@@ -499,7 +508,10 @@ export default function Grants() {
         <div>
           <h1 className="text-2xl font-bold" data-testid="text-grants-title">Grants</h1>
           <p className="text-muted-foreground text-sm mt-1">
-            {filtered.length} grant{filtered.length !== 1 ? "s" : ""} found
+            {filtered.length} grant{filtered.length !== 1 ? "s" : ""} shown
+            {!showLowScores && hiddenLowScoreCount > 0 && (
+              <span className="text-muted-foreground"> ({hiddenLowScoreCount} low-relevance hidden)</span>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -695,6 +707,18 @@ export default function Grants() {
             </Badge>
           )}
         </Button>
+        {hiddenLowScoreCount > 0 && (
+          <Button
+            variant={showLowScores ? "secondary" : "outline"}
+            size="sm"
+            onClick={() => setShowLowScores(!showLowScores)}
+            className="toggle-elevate"
+            data-testid="button-toggle-low-scores"
+          >
+            {showLowScores ? <EyeOff className="w-3 h-3 mr-1.5" /> : <Eye className="w-3 h-3 mr-1.5" />}
+            {showLowScores ? "Hide" : "Show"} Low Matches ({hiddenLowScoreCount})
+          </Button>
+        )}
       </div>
 
       {showFilters && (

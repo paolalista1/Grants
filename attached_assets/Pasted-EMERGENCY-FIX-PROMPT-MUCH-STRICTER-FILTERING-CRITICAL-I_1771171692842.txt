@@ -1,0 +1,372 @@
+EMERGENCY FIX PROMPT - MUCH STRICTER FILTERING:
+CRITICAL ISSUE: The matching system is still completely broken. Grants scoring 30-50 should be scoring 0-10.
+
+Current results show:
+- Defense research grants
+- Aviation research (NOT boating)
+- Tech commercialization programs  
+- Healthcare AI research
+- Fire science research
+
+For a BOATING SAFETY EDUCATION nonprofit. This is unacceptable.
+
+IMPLEMENT THESE IMMEDIATE CHANGES:
+
+---
+
+**CHANGE 1: ADD HARD CATEGORY FILTERS**
+
+Before any scoring happens, check grant category. Auto-reject entire categories:
+```javascript
+const CATEGORY_EXCLUSIONS = {
+  // Key: nonprofit's primary focus
+  // Value: grant categories to AUTO-REJECT
+  
+  "boating_safety_education": [
+    "defense_research",
+    "military_contracts",
+    "aviation_research",
+    "aerospace",
+    "tech_commercialization",
+    "sbir_sttr", // Small business innovation research
+    "university_research_only",
+    "fire_science",
+    "law_enforcement_equipment",
+    "cybersecurity_research",
+    "artificial_intelligence_research",
+    "healthcare_research",
+    "medical_research",
+    "agriculture_research",
+    "economic_development_research",
+    "workforce_development_research",
+    "commercial_fishing",
+    "commercial_maritime",
+    "cargo_shipping"
+  ]
+};
+
+function shouldAutoRejectByCategory(grant, nonprofitProfile) {
+  const exclusions = CATEGORY_EXCLUSIONS[nonprofitProfile.focus_slug] || [];
+  
+  // Check if grant falls into excluded categories
+  if (exclusions.includes(grant.primary_category)) {
+    return true;
+  }
+  
+  // Also check grant title/description for red flag phrases
+  const grantText = `${grant.title} ${grant.description}`.toLowerCase();
+  
+  const redFlagPhrases = [
+    "sbir", "sttr", "phase i", "phase ii", // Small business research
+    "department of defense", "dod", "darpa", "navy research",
+    "commercialization", "technology transfer",
+    "artificial intelligence", "machine learning", "ai research",
+    "cybersecurity research", "cyber defense",
+    "aviation safety research", "faa research",
+    "fire science", "fire prevention research",
+    "academic research", "university research grant",
+    "economic development research",
+    "national science foundation research",
+    "research and development", "r&d grant"
+  ];
+  
+  for (const phrase of redFlagPhrases) {
+    if (grantText.includes(phrase)) {
+      return true;
+    }
+  }
+  
+  return false;
+}
+```
+
+---
+
+**CHANGE 2: REQUIRE BENEFICIARY MATCH**
+
+A grant for "researchers" or "universities" should NEVER match a nonprofit serving "youth and families":
+```javascript
+function checkBeneficiaryAlignment(grant, nonprofitProfile) {
+  const nonprofitBeneficiaries = nonprofitProfile.population_served || [];
+  const grantBeneficiaries = grant.target_population || [];
+  
+  // Red flags: Grant serves population nonprofit doesn't
+  const incompatibleBeneficiaries = [
+    { grant: "researchers", nonprofit: ["youth", "families", "general public"] },
+    { grant: "universities", nonprofit: ["youth", "families", "community"] },
+    { grant: "businesses", nonprofit: ["individuals", "families", "youth"] },
+    { grant: "government entities", nonprofit: ["community", "individuals"] },
+    { grant: "military", nonprofit: ["civilians", "youth", "families"] },
+    { grant: "commercial entities", nonprofit: ["nonprofit sector", "community"] }
+  ];
+  
+  for (const incompatible of incompatibleBeneficiaries) {
+    const grantText = `${grant.title} ${grant.description} ${grantBeneficiaries.join(' ')}`.toLowerCase();
+    
+    if (grantText.includes(incompatible.grant)) {
+      // Check if nonprofit serves incompatible population
+      const hasIncompatibleMatch = incompatible.nonprofit.some(pop => 
+        nonprofitBeneficiaries.map(b => b.toLowerCase()).includes(pop)
+      );
+      
+      if (hasIncompatibleMatch) {
+        return {
+          aligned: false,
+          reason: `Grant serves ${incompatible.grant}, nonprofit serves ${nonprofitBeneficiaries.join(', ')}`
+        };
+      }
+    }
+  }
+  
+  return { aligned: true };
+}
+```
+
+---
+
+**CHANGE 3: REWRITE SCORING TO BE MUCH MORE STRICT**
+
+The current scoring is too generous. A grant with no primary keywords should score 0-15, not 30-50.
+```javascript
+async function calculateMatchScore(grant, nonprofitProfile) {
+  
+  // STEP 0: Category auto-reject
+  if (shouldAutoRejectByCategory(grant, nonprofitProfile)) {
+    return {
+      score: 0,
+      reason: "Wrong grant category (research/commercial/government-only)",
+      hidden: true
+    };
+  }
+  
+  // STEP 1: Beneficiary check
+  const beneficiaryCheck = checkBeneficiaryAlignment(grant, nonprofitProfile);
+  if (!beneficiaryCheck.aligned) {
+    return {
+      score: 0,
+      reason: beneficiaryCheck.reason,
+      hidden: true
+    };
+  }
+  
+  // STEP 2: Excluded keywords (from before)
+  const grantText = `${grant.title} ${grant.description}`.toLowerCase();
+  for (const excluded of nonprofitProfile.excluded_keywords || []) {
+    if (grantText.includes(excluded.toLowerCase())) {
+      return { score: 0, reason: `Contains excluded term: ${excluded}`, hidden: true };
+    }
+  }
+  
+  // STEP 3: PRIMARY KEYWORD REQUIREMENT - BE VERY STRICT
+  let primaryMatches = [];
+  for (const keyword of nonprofitProfile.primary_keywords) {
+    if (grantText.includes(keyword.toLowerCase())) {
+      primaryMatches.push(keyword);
+    }
+  }
+  
+  // If specificity is "niche" and NO primary keywords, score MAX 15
+  if (nonprofitProfile.specificity_level === 'niche' && primaryMatches.length === 0) {
+    return {
+      score: 10, // Changed from 35 to 10
+      reason: "No primary keyword match - completely different focus area",
+      warning: true,
+      show_anyway: false // Don't even show these by default
+    };
+  }
+  
+  // STEP 4: Semantic scoring (only if we got this far)
+  const semanticScore = await scoreSemanticAlignment(grant, nonprofitProfile);
+  
+  // If semantic score is very low, cap total score
+  if (semanticScore < 20) {
+    return {
+      score: Math.min(semanticScore + 5, 25),
+      reason: "Different sector/focus area detected by AI analysis",
+      breakdown: { semantic: semanticScore, capped: true }
+    };
+  }
+  
+  // Continue with full scoring only if semantic score >= 20
+  let keywordScore = primaryMatches.length * 5; // 5 pts per primary keyword
+  
+  // Secondary keywords
+  let secondaryMatches = [];
+  for (const keyword of nonprofitProfile.secondary_keywords || []) {
+    if (grantText.includes(keyword.toLowerCase())) {
+      keywordScore += 2;
+      secondaryMatches.push(keyword);
+    }
+  }
+  
+  const geoScore = scoreGeographicFit(grant, nonprofitProfile);
+  const fundingScore = scoreFundingFit(grant, nonprofitProfile);
+  
+  const totalScore = semanticScore + keywordScore + geoScore + fundingScore;
+  
+  return {
+    score: Math.round(totalScore),
+    breakdown: {
+      semantic: semanticScore,
+      keywords: keywordScore,
+      geography: geoScore,
+      funding: fundingScore
+    },
+    matched_keywords: { primary: primaryMatches, secondary: secondaryMatches }
+  };
+}
+```
+
+---
+
+**CHANGE 4: MAKE CLAUDE SEMANTIC ANALYSIS MUCH STRICTER**
+
+Rewrite the Claude prompt to be way more aggressive about rejecting mismatches:
+```javascript
+async function scoreSemanticAlignment(grant, nonprofitProfile) {
+  const prompt = `
+  You are a VERY STRICT grant matching expert. Your job is to REJECT bad matches, not force connections.
+  
+  NONPROFIT:
+  Name: ${nonprofitProfile.organization_name}
+  Mission: ${nonprofitProfile.core_mission}
+  Primary Focus: ${nonprofitProfile.primary_keywords.join(', ')}
+  Serves: ${nonprofitProfile.population_served.join(', ')}
+  NOT interested in: ${nonprofitProfile.focus_areas_detailed?.not_our_focus?.join('; ') || 'N/A'}
+  
+  GRANT:
+  Title: ${grant.title}
+  Funder: ${grant.funder}
+  Description: ${grant.description}
+  Who it serves: ${grant.target_population || 'unclear'}
+  
+  STRICT SCORING (0-60):
+  
+  50-60: PERFECT - Grant explicitly funds this org's exact work (boating safety education for youth)
+  40-49: EXCELLENT - Very strong direct alignment
+  30-39: GOOD - Clear alignment, compatible mission
+  20-29: WEAK - Some overlap but different primary focus
+  10-19: POOR - Tangentially related at best
+  0-9: IRRELEVANT - Completely different sector/work
+  
+  AUTO-SCORE 0-10 IF:
+  - Grant is for research/universities and nonprofit does direct services
+  - Grant is for businesses/commercialization and nonprofit serves individuals
+  - Grant is for government entities only
+  - Grant focus is in completely different sector (aviation ≠ boating, fire science ≠ water safety, AI ≠ education, etc.)
+  - Target populations don't overlap AT ALL (researchers ≠ youth/families)
+  
+  BE RUTHLESS. If there's no real connection, score it 0-15. Don't try to find similarities where none exist.
+  
+  Specific examples of BAD matches (score 0-10):
+  - "FAA Aviation Research" for boating safety org
+  - "NSF Innovation Corps" (tech commercialization) for education nonprofit
+  - "Fire Science Research" for water safety org
+  - "Defense R&D" for community nonprofit
+  - "Healthcare AI" for boating education
+  
+  Return ONLY valid JSON:
+  {
+    "score": 8,
+    "reasoning": "Aviation research has nothing to do with recreational boating safety education",
+    "is_research_grant": true/false,
+    "serves_different_population": true/false,
+    "different_sector": true/false
+  }
+  `;
+  
+  const response = await callClaudeAPI(prompt);
+  return response.score;
+}
+```
+
+---
+
+**CHANGE 5: UPDATE THE UI TO HIDE LOW SCORES BY DEFAULT**
+```javascript
+// In the grants display logic:
+
+const grants_to_show = allGrants.filter(g => {
+  // Hide anything scoring below 40 by default
+  if (g.score < 40 && !user_settings.show_all_grants) {
+    return false;
+  }
+  return true;
+});
+
+// Add toggle in UI:
+<Toggle>
+  Show all grants (including likely irrelevant ones scoring below 40)
+  Currently showing: {grants_to_show.length} / {allGrants.length} grants
+</Toggle>
+```
+
+---
+
+**CHANGE 6: ADD SPECIFIC EXCLUSIONS FOR YOUR BOATING ORG**
+
+Since you're testing with your boating foundation, add these specific exclusions to the profile:
+```javascript
+// When extracting profile from Lucy Fernandez Foundation docs:
+{
+  "excluded_keywords": [
+    "commercial fishing",
+    "commercial maritime",
+    "cargo",
+    "shipping industry",
+    "aviation",
+    "aerospace",
+    "defense",
+    "military",
+    "sbir",
+    "sttr",
+    "research and development",
+    "technology transfer",
+    "commercialization",
+    "artificial intelligence",
+    "machine learning",
+    "cybersecurity",
+    "fire science",
+    "law enforcement",
+    "emergency management",
+    "disaster response",
+    "healthcare",
+    "medical",
+    "agriculture",
+    "workforce development",
+    "economic development",
+    "entrepreneurship",
+    "small business",
+    "university research"
+  ],
+  
+  "must_include_one_of": [
+    "boating",
+    "watercraft",
+    "marine safety",
+    "water safety",
+    "recreational boating",
+    "boater education",
+    "drowning prevention",
+    "passenger safety",
+    "boat safety"
+  ]
+}
+```
+
+---
+
+**THE NUCLEAR OPTION - IMPLEMENT THIS IF ABOVE DOESN'T WORK:**
+
+Add a "Grant Type" filter that users can see and adjust:
+```jsx
+<FilterSection>
+  <h3>Grant Types to Show:</h3>
+  <Checkbox checked={filters.program_grants}>Program/Project Grants</Checkbox>
+  <Checkbox checked={filters.operating_grants}>Operating Support</Checkbox>
+  <Checkbox checked={filters.capacity_grants}>Capacity Building</Checkbox>
+  <Checkbox checked={false} disabled>Research Grants (hidden - not relevant for your org type)</Checkbox>
+  <Checkbox checked={false} disabled>SBIR/STTR (hidden - for businesses only)</Checkbox>
+  <Checkbox checked={false} disabled>Government Entity Grants (hidden - not for nonprofits)</Checkbox>
+</FilterSection>
+```
