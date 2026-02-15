@@ -580,6 +580,79 @@ export default function Profile() {
         </CardContent>
       </Card>
 
+      {/* Matching Profile Display */}
+      {nonprofit?.matchingProfile && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4" />
+                Matching Profile
+              </div>
+              <Badge variant="outline" data-testid="badge-specificity">
+                {(nonprofit.matchingProfile as any).specificityLevel || "unknown"} org
+              </Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(nonprofit.matchingProfile as any).coreMission && (
+              <p className="text-sm text-muted-foreground" data-testid="text-core-mission">
+                {(nonprofit.matchingProfile as any).coreMission}
+              </p>
+            )}
+            {(nonprofit.matchingProfile as any).primaryKeywords?.length > 0 && (
+              <div>
+                <p className="text-xs font-medium mb-1">Primary Keywords (must-match)</p>
+                <div className="flex flex-wrap gap-1">
+                  {(nonprofit.matchingProfile as any).primaryKeywords.map((kw: string) => (
+                    <Badge key={kw} variant="default" className="text-[10px]" data-testid={`badge-primary-kw-${kw}`}>{kw}</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            {(nonprofit.matchingProfile as any).secondaryKeywords?.length > 0 && (
+              <div>
+                <p className="text-xs font-medium mb-1">Secondary Keywords</p>
+                <div className="flex flex-wrap gap-1">
+                  {(nonprofit.matchingProfile as any).secondaryKeywords.map((kw: string) => (
+                    <Badge key={kw} variant="secondary" className="text-[10px]" data-testid={`badge-secondary-kw-${kw}`}>{kw}</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            {(nonprofit.matchingProfile as any).excludedKeywords?.length > 0 && (
+              <div>
+                <p className="text-xs font-medium mb-1">Excluded Keywords</p>
+                <div className="flex flex-wrap gap-1">
+                  {(nonprofit.matchingProfile as any).excludedKeywords.map((kw: string) => (
+                    <Badge key={kw} variant="outline" className="text-[10px] text-destructive border-destructive/30" data-testid={`badge-excluded-kw-${kw}`}>{kw}</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  toast({ title: "Regenerating...", description: "Rebuilding your matching profile with AI" });
+                  const res = await apiRequest("POST", "/api/nonprofit/regenerate-matching-profile");
+                  const data = await res.json();
+                  queryClient.invalidateQueries({ queryKey: ["/api/nonprofit"] });
+                  toast({ title: "Profile Updated", description: `Specificity: ${data.specificityLevel}, ${data.primaryKeywords} primary keywords, ${data.excludedKeywords} exclusions` });
+                } catch (err: any) {
+                  toast({ title: "Error", description: err.message, variant: "destructive" });
+                }
+              }}
+              data-testid="button-regenerate-matching-profile"
+            >
+              <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+              Regenerate Matching Profile
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {/* 3: Preferred Grant Size */}
       <Card>
         <CardHeader>

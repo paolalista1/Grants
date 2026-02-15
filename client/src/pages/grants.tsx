@@ -137,6 +137,22 @@ function GrantCard({
   );
 }
 
+function formatKeywordReason(matchedKeywords?: string[]): string | undefined {
+  if (!matchedKeywords || matchedKeywords.length === 0) return undefined;
+  const primary = matchedKeywords.filter(k => k.startsWith("[PRIMARY]")).map(k => k.replace("[PRIMARY] ", ""));
+  const secondary = matchedKeywords.filter(k => k.startsWith("[SECONDARY]")).map(k => k.replace("[SECONDARY] ", ""));
+  const tertiary = matchedKeywords.filter(k => k.startsWith("[TERTIARY]")).map(k => k.replace("[TERTIARY] ", ""));
+  const other = matchedKeywords.filter(k => !k.startsWith("["));
+
+  const parts: string[] = [];
+  if (primary.length > 0) parts.push(`Primary: ${primary.slice(0, 3).join(", ")}${primary.length > 3 ? ` +${primary.length - 3}` : ""}`);
+  if (secondary.length > 0) parts.push(`Secondary: ${secondary.slice(0, 3).join(", ")}${secondary.length > 3 ? ` +${secondary.length - 3}` : ""}`);
+  if (tertiary.length > 0) parts.push(`Tertiary: ${tertiary.slice(0, 2).join(", ")}${tertiary.length > 2 ? ` +${tertiary.length - 2}` : ""}`);
+  if (other.length > 0) parts.push(`Matched: ${other.slice(0, 4).join(", ")}${other.length > 4 ? ` +${other.length - 4}` : ""}`);
+
+  return parts.length > 0 ? parts.join(" | ") : `Matched: ${matchedKeywords.slice(0, 6).join(", ")}`;
+}
+
 function ScoreBar({ label, score, maxScore, icon: Icon, reason }: { label: string; score: number; maxScore: number; icon: any; reason?: string }) {
   const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
   return (
@@ -244,12 +260,26 @@ function GrantDetailContent({ grant, onGenerate, generatingApps }: { grant: Gran
 
         {breakdown && (
           <div className="border rounded-md p-3 space-y-3" data-testid="score-breakdown-section">
-            <div className="flex items-center gap-1.5">
-              <BarChart3 className="w-3.5 h-3.5 text-primary" />
-              <p className="text-xs font-medium">Score Breakdown</p>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <BarChart3 className="w-3.5 h-3.5 text-primary" />
+                <p className="text-xs font-medium">Score Breakdown</p>
+              </div>
+              {breakdown.specificityLevel && (
+                <Badge variant="outline" className="text-[10px]" data-testid="badge-specificity-level">
+                  {breakdown.specificityLevel} org
+                </Badge>
+              )}
             </div>
+            {breakdown.primaryGated && (
+              <div className="bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800 rounded-md p-2" data-testid="primary-gated-notice">
+                <p className="text-[10px] text-orange-700 dark:text-orange-400 leading-tight">
+                  Score capped — no primary keyword match found for this {breakdown.specificityLevel || "specialized"} organization
+                </p>
+              </div>
+            )}
             <ScoreBar label="Mission Alignment" score={breakdown.mission ?? 0} maxScore={40} icon={Target} reason={breakdown.missionReason} />
-            <ScoreBar label="Keyword Match" score={breakdown.keywords ?? 0} maxScore={20} icon={Tag} reason={breakdown.matchedKeywords?.length > 0 ? `Matched: ${breakdown.matchedKeywords.slice(0, 6).join(", ")}${breakdown.matchedKeywords.length > 6 ? ` +${breakdown.matchedKeywords.length - 6}` : ""}` : undefined} />
+            <ScoreBar label="Keyword Match" score={breakdown.keywords ?? 0} maxScore={20} icon={Tag} reason={formatKeywordReason(breakdown.matchedKeywords)} />
             <ScoreBar label="Geographic Fit" score={breakdown.geography ?? 0} maxScore={15} icon={MapPin} reason={breakdown.geoReason} />
             <ScoreBar label="Funding Fit" score={breakdown.fundingFit ?? 0} maxScore={15} icon={DollarSign} reason={breakdown.fundingReason} />
             <ScoreBar label="Success Probability" score={breakdown.successProbability ?? 0} maxScore={10} icon={TrendingUp} reason={breakdown.probabilityReason} />

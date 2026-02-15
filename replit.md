@@ -41,6 +41,7 @@ shared/
 ## API Endpoints
 - `GET/POST /api/nonprofit` - Nonprofit profile CRUD
 - `PATCH /api/nonprofit/:id` - Update profile
+- `POST /api/nonprofit/regenerate-matching-profile` - Regenerate hierarchical matching profile
 - `GET/POST /api/grants` - List/create grants
 - `GET /api/grants/:id` - Single grant
 - `POST /api/grants/discover` - Federal grant discovery (Grants.gov)
@@ -79,9 +80,14 @@ shared/
 10. **Application Review** - Edit generated responses, change status, download
 11. **Multi-Source Discovery** - Federal (Grants.gov) + private/corporate from 30+ curated sources including Walmart, Google.org, Ford, Kellogg, MacArthur, REI, Patagonia, EPA, NOAA, BoatUS, and Florida-specific sources
 12. **Multi-Factor Scoring** - 5-component scoring (Mission 40pts, Keywords 20pts, Geography 15pts, Funding Fit 15pts, Success Probability 10pts) with hard exclude filters
-13. **Score Transparency** - Grant detail dialog shows visual score breakdown bars per category with reasons, "Why This Matched" explanation, and matched keywords
-14. **User Feedback** - Thumbs up/down on grant matches stored in grant_feedback table to improve future matching
-15. **Claude Structured Extraction** - AI extracts strict JSON schema from web pages (title, funder, amounts, deadline, focusAreas, geographicScope, statesEligible, eligibility, funderType, grantType, applicationUrl) — never fabricates grants
+13. **Hierarchical Matching Profile** - AI generates a structured `matchingProfile` JSONB stored on nonprofit: coreMission, specificityLevel (niche/moderate/broad), primaryKeywords (5-15 must-match), secondaryKeywords (10-20 related), tertiaryKeywords (10-25 broader), excludedKeywords, notOurFocus descriptions, populationServed, sectorTags, uniqueIdentifiers, preferredGrantTypes, avoidGrantTypes. Auto-generated during profile extraction, can be regenerated via API.
+14. **Primary Keyword Gating** - For niche orgs, grants without ANY primary keyword match are capped at 30 points max. For moderate orgs, capped at 45 points. Prevents irrelevant grants from scoring high just because of generic keyword overlap.
+15. **Tiered Keyword Scoring** - Primary keywords worth 5pts (exact) or 2.5pts (partial), secondary 2.5pts/1pt, tertiary 1pt/0.5pt. Title matches get bonus points. Much more accurate than flat keyword scoring.
+16. **False-Positive Aware AI Scoring** - Mission alignment prompt explicitly warns about common false positives (e.g., "water" != "boating safety", "safety" != "water safety") and uses notOurFocus from matching profile to reject tangential grants.
+17. **Smart Hard Exclusions** - Combines explicit excludeKeywords from profile with AI-generated excludedKeywords from matching profile. Multi-word exclusions use substring matching, single-word use word-boundary regex to avoid false positives.
+18. **Score Transparency** - Grant detail dialog shows visual score breakdown bars per category with reasons, specificity level badge, primary-gated notice, tiered keyword display (Primary/Secondary/Tertiary labels), and "Why This Matched" explanation
+19. **User Feedback** - Thumbs up/down on grant matches stored in grant_feedback table to improve future matching
+20. **Claude Structured Extraction** - AI extracts strict JSON schema from web pages (title, funder, amounts, deadline, focusAreas, geographicScope, statesEligible, eligibility, funderType, grantType, applicationUrl) — never fabricates grants
 
 ## AI Extraction Philosophy
 - EXTRACT, never paraphrase or synthesize

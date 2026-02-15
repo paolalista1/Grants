@@ -699,42 +699,173 @@ function normalizeStateToAbbr(area: string): string | null {
   return null;
 }
 
+async function generateMatchingProfile(nonprofit: any): Promise<any> {
+  const profileContext = [
+    nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+    nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => `${p.name}: ${p.description?.slice(0, 200)}`).join("; ")}` : "",
+    nonprofit.grantMatchingTerms?.length ? `All keywords: ${(nonprofit.grantMatchingTerms as string[]).join(", ")}` : "",
+    nonprofit.serviceArea?.length ? `Service area: ${nonprofit.serviceArea.join(", ")}` : "",
+    (nonprofit as any).narrativeBlocks ? `Narrative context: ${JSON.stringify((nonprofit as any).narrativeBlocks).slice(0, 3000)}` : "",
+  ].filter(Boolean).join("\n\n");
+
+  const response = await anthropic.messages.create({
+    model: "claude-sonnet-4-5",
+    max_tokens: 4096,
+    messages: [{
+      role: "user",
+      content: `You are an expert at analyzing nonprofit organizations and creating precise grant-matching profiles. Analyze this nonprofit and create a STRUCTURED MATCHING PROFILE that will be used to match them with relevant grants and REJECT irrelevant ones.
+
+NONPROFIT PROFILE:
+${profileContext}
+
+Create a matching profile with these fields:
+
+1. **coreMission** - A 1-2 sentence distillation of what this organization ACTUALLY does (their core purpose, not aspirational language). Be specific.
+
+2. **specificityLevel** - How niche or broad is this organization?
+   - "niche": Very specific focus (e.g., "boating safety education in Florida", "guide dog training", "coral reef restoration"). These orgs should ONLY match grants directly related to their narrow focus.
+   - "moderate": Focused but with some breadth (e.g., "youth development through sports", "environmental education for K-12"). Can match grants in their field and adjacent areas.
+   - "broad": Wide mission (e.g., "community development", "public health", "education"). Can match many types of grants.
+
+3. **primaryKeywords** - The 5-15 MOST ESSENTIAL terms that define what this org does. These are the terms that MUST appear in a grant for it to be relevant. For a boating safety org, these would be things like "boating safety", "watercraft", "boater education", "water safety", "marine safety", "recreational boating". A grant without ANY of these primary terms is almost certainly irrelevant.
+
+4. **secondaryKeywords** - 10-20 terms that are RELATED to their work but not core. These indicate a grant MIGHT be relevant. For a boating safety org: "youth education", "safety training", "accident prevention", "outdoor recreation", "environmental stewardship", "conservation education".
+
+5. **tertiaryKeywords** - 10-25 broader terms that could indicate tangential relevance. For a boating safety org: "public safety", "community education", "legislative advocacy", "youth programs", "nonprofit capacity building".
+
+6. **excludedKeywords** - Terms that when found in a grant title/description should DEFINITELY exclude it. Be specific. Examples for a boating safety org: "commercial fishing", "fisheries management", "embassy", "diplomatic", "tribal sovereignty", "mining", "agriculture commodity".
+
+7. **notOurFocus** - Broader descriptions of what this org does NOT do, used for semantic filtering. Examples: "We do not work in commercial fishing, aquaculture, or fisheries management", "We are not involved in international diplomacy or embassy operations", "We do not provide healthcare or medical services".
+
+8. **populationServed** - Specific populations they serve: ["recreational boaters", "youth ages 8-18", "Florida residents"]
+
+9. **sectorTags** - Industry/sector tags: ["marine recreation", "water safety", "outdoor education"]
+
+10. **uniqueIdentifiers** - Specific names, legislation, programs unique to this org: ["Lucy's Law", "bLU CREW", "Jr. CREW Camp"]
+
+11. **preferredGrantTypes** - Types of grants they should target: ["project", "program", "capacity building"]
+
+12. **avoidGrantTypes** - Types they should avoid: ["capital construction", "medical research", "agricultural"]
+
+CRITICAL RULES:
+- Be BRUTALLY honest about specificity level. Most specialized nonprofits are "niche" or "moderate", not "broad".
+- Primary keywords should be NARROW enough that they actually filter out irrelevant grants.
+- Excluded keywords should catch common false positive grant matches. Think about what grants they might WRONGLY get matched to.
+- notOurFocus should explain in natural language what they DON'T do, to help AI scoring avoid false positives.
+
+Return ONLY valid JSON, no markdown.`
+    }],
+  });
+
+  const text = response.content[0].type === "text" ? response.content[0].text : "";
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    const profile = JSON.parse(jsonMatch[0]);
+    console.log(`Generated matching profile: specificity=${profile.specificityLevel}, primary=${profile.primaryKeywords?.length}, excluded=${profile.excludedKeywords?.length}`);
+    return profile;
+  }
+  return null;
+}
+
 function applyHardFilters(
   grant: { title: string; description?: string | null; eligibility?: string | null; geographicScope?: string | null; statesEligible?: string[] | null; amountMin?: number | null; amountMax?: number | null },
-  nonprofit: { serviceArea?: string[] | null; annualBudget?: number | null; excludeKeywords?: string[] | null }
+  nonprofit: { serviceArea?: string[] | null; annualBudget?: number | null; excludeKeywords?: string[] | null; matchingProfile?: any }
 ): { pass: boolean; reason: string } {
-  if (nonprofit.excludeKeywords && nonprofit.excludeKeywords.length > 0) {
-    const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
-    const excludeLower = nonprofit.excludeKeywords.map((k: string) => k.toLowerCase());
-    const matched = excludeLower.filter((k: string) => grantText.includes(k));
+  const mp = nonprofit.matchingProfile;
+  const grantText = [grant.title, grant.description, grant.eligibility].filter(Boolean).join(" ").toLowerCase();
+
+  const allExclusions: string[] = [];
+  if (nonprofit.excludeKeywords?.length) {
+    allExclusions.push(...nonprofit.excludeKeywords.map((k: string) => k.toLowerCase()));
+  }
+  if (mp?.excludedKeywords?.length) {
+    allExclusions.push(...mp.excludedKeywords.map((k: string) => k.toLowerCase()));
+  }
+
+  const uniqueExclusions = [...new Set(allExclusions)];
+  if (uniqueExclusions.length > 0) {
+    const matched = uniqueExclusions.filter((k: string) => {
+      if (k.split(/\s+/).length >= 2) {
+        return grantText.includes(k);
+      }
+      const regex = new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      return regex.test(grantText);
+    });
     if (matched.length > 0) {
       return { pass: false, reason: `Contains excluded terms: ${matched.join(", ")}` };
     }
   }
+
   return { pass: true, reason: "" };
+}
+
+function matchTermInText(term: string, text: string): "exact" | "partial" | "none" {
+  const termLower = term.toLowerCase();
+  if (text.includes(termLower)) return "exact";
+  const words = termLower.split(/\s+/).filter(w => isSubstantiveWord(w));
+  if (words.length > 0) {
+    const matched = words.filter(w => text.includes(w));
+    if (matched.length >= Math.ceil(words.length * 0.6)) return "partial";
+  }
+  return "none";
 }
 
 function scoreKeywordMatch(
   grant: { title: string; description?: string | null; eligibility?: string | null; focusAreas?: string[] | null },
-  nonprofit: { grantMatchingTerms?: string[] | null; programs?: any; mission?: string | null }
-): { score: number; matchedKeywords: string[] } {
+  nonprofit: { grantMatchingTerms?: string[] | null; programs?: any; mission?: string | null; matchingProfile?: any }
+): { score: number; matchedKeywords: string[]; primaryMatches: string[]; hasPrimaryMatch: boolean } {
   const grantText = [grant.title, grant.description, grant.eligibility, ...(grant.focusAreas || [])].filter(Boolean).join(" ").toLowerCase();
+  const grantTitle = (grant.title || "").toLowerCase();
   const matchedKeywords: string[] = [];
+  const primaryMatches: string[] = [];
   let rawScore = 0;
 
-  const terms = nonprofit.grantMatchingTerms || [];
-  for (const term of terms) {
-    const termLower = term.toLowerCase();
-    if (termLower.split(/\s+/).length >= 2 && grantText.includes(termLower)) {
-      rawScore += 3;
-      matchedKeywords.push(term);
-    } else if (grantText.includes(termLower)) {
-      rawScore += 1.5;
-      matchedKeywords.push(term);
-    } else {
-      const words = termLower.split(/\s+/).filter(w => isSubstantiveWord(w));
-      const stemMatches = words.filter(w => grantText.includes(w));
-      if (words.length > 0 && stemMatches.length >= Math.ceil(words.length * 0.6)) {
+  const mp = nonprofit.matchingProfile;
+
+  if (mp?.primaryKeywords?.length) {
+    for (const term of mp.primaryKeywords) {
+      const match = matchTermInText(term, grantText);
+      if (match === "exact") {
+        rawScore += 5;
+        primaryMatches.push(term);
+        matchedKeywords.push(`[PRIMARY] ${term}`);
+        if (grantTitle.includes(term.toLowerCase())) rawScore += 2;
+      } else if (match === "partial") {
+        rawScore += 2.5;
+        primaryMatches.push(`${term} (partial)`);
+        matchedKeywords.push(`[PRIMARY] ${term} (partial)`);
+      }
+    }
+
+    for (const term of (mp.secondaryKeywords || [])) {
+      const match = matchTermInText(term, grantText);
+      if (match === "exact") {
+        rawScore += 2.5;
+        matchedKeywords.push(`[SECONDARY] ${term}`);
+      } else if (match === "partial") {
+        rawScore += 1;
+        matchedKeywords.push(`[SECONDARY] ${term} (partial)`);
+      }
+    }
+
+    for (const term of (mp.tertiaryKeywords || [])) {
+      const match = matchTermInText(term, grantText);
+      if (match === "exact") {
+        rawScore += 1;
+        matchedKeywords.push(`[TERTIARY] ${term}`);
+      } else if (match === "partial") {
+        rawScore += 0.5;
+        matchedKeywords.push(`[TERTIARY] ${term} (partial)`);
+      }
+    }
+  } else {
+    const terms = nonprofit.grantMatchingTerms || [];
+    for (const term of terms) {
+      const match = matchTermInText(term, grantText);
+      if (match === "exact") {
+        rawScore += term.split(/\s+/).length >= 2 ? 3 : 1.5;
+        matchedKeywords.push(term);
+      } else if (match === "partial") {
         rawScore += 1;
         matchedKeywords.push(`${term} (partial)`);
       }
@@ -751,7 +882,12 @@ function scoreKeywordMatch(
     }
   }
 
-  return { score: Math.min(20, Math.round(rawScore)), matchedKeywords: Array.from(new Set(matchedKeywords)) };
+  return {
+    score: Math.min(20, Math.round(rawScore)),
+    matchedKeywords: Array.from(new Set(matchedKeywords)),
+    primaryMatches,
+    hasPrimaryMatch: primaryMatches.length > 0,
+  };
 }
 
 function scoreGeography(
@@ -869,11 +1005,15 @@ async function scoreMissionAlignment(
     return { score: 15, reason: "Insufficient grant description for detailed mission analysis" };
   }
 
+  const mp = nonprofit.matchingProfile;
   const profileSummary = [
-    nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+    mp?.coreMission ? `Core mission: ${mp.coreMission}` : (nonprofit.mission ? `Mission: ${nonprofit.mission}` : ""),
+    mp?.specificityLevel ? `Organization specificity: ${mp.specificityLevel} (${mp.specificityLevel === "niche" ? "very specialized focus - be strict about relevance" : mp.specificityLevel === "moderate" ? "focused with some breadth" : "broad mission"})` : "",
     nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => `${p.name}: ${p.description?.slice(0, 150)}`).join("; ")}` : "",
     nonprofit.serviceArea?.length ? `Service area: ${nonprofit.serviceArea.join(", ")}` : "",
-    nonprofit.grantMatchingTerms?.length ? `Focus areas: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 25).join(", ")}` : "",
+    mp?.primaryKeywords?.length ? `Primary focus keywords (MUST relate to these): ${mp.primaryKeywords.join(", ")}` : (nonprofit.grantMatchingTerms?.length ? `Focus areas: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 25).join(", ")}` : ""),
+    mp?.populationServed?.length ? `Population served: ${mp.populationServed.join(", ")}` : "",
+    mp?.notOurFocus?.length ? `NOT THEIR FOCUS (should lower score if grant is about these): ${mp.notOurFocus.join("; ")}` : "",
   ].filter(Boolean).join("\n");
 
   try {
@@ -900,7 +1040,14 @@ Scoring guide:
 - 5-14: Weak - mostly different focus but some tangential connection
 - 0-4: No alignment - completely different field or population
 
-Consider: Same population served? Same issues addressed? Would this fund their actual programs? Values aligned?
+FALSE POSITIVE AWARENESS - Be especially careful about these common traps:
+- A grant mentioning "water" does NOT automatically match a "boating safety" org — water infrastructure, water quality, clean drinking water are different fields
+- A grant mentioning "safety" does NOT automatically match — workplace safety, food safety, cyber safety are different from boating/water safety
+- A grant mentioning "education" does NOT automatically match every education-related org — the SUBJECT of education matters
+- A grant for "marine" could mean marine biology research, commercial fishing, or recreational boating — distinguish carefully
+- Generic grants for "nonprofits" or "community organizations" DO match broadly, but score them lower (15-24) unless they specifically fund this type of work
+
+Consider: Would this grant actually fund their SPECIFIC programs? Same population served? Same SPECIFIC issues addressed? Is the connection direct or a stretch?
 
 Return ONLY JSON: {"score": NUMBER, "reason": "1-2 sentence explanation"}`
       }],
@@ -935,6 +1082,8 @@ async function calculateMultiFactorScore(
     geography: number; geoReason: string;
     fundingFit: number; fundingReason: string;
     successProbability: number; probabilityReason: string;
+    primaryGated?: boolean;
+    specificityLevel?: string;
   };
 }> {
   const hardFilter = applyHardFilters(grant, nonprofit);
@@ -958,6 +1107,11 @@ async function calculateMultiFactorScore(
   const fundingResult = scoreFundingFit(grant, nonprofit);
   const probResult = scoreSuccessProbability(grant, nonprofit);
 
+  const mp = nonprofit.matchingProfile;
+  const specificityLevel = mp?.specificityLevel || "broad";
+  const hasPrimaryMatch = keywordResult.hasPrimaryMatch;
+  const hasPrimaryKeywords = mp?.primaryKeywords?.length > 0;
+
   let missionResult: { score: number; reason: string };
   if (skipAI) {
     const quickScore = Math.min(40, Math.round(keywordResult.score * 2));
@@ -966,7 +1120,19 @@ async function calculateMultiFactorScore(
     missionResult = await scoreMissionAlignment(grant, nonprofit);
   }
 
-  const totalScore = missionResult.score + keywordResult.score + geoResult.score + fundingResult.score + probResult.score;
+  let totalScore = missionResult.score + keywordResult.score + geoResult.score + fundingResult.score + probResult.score;
+  let primaryGated = false;
+
+  if (hasPrimaryKeywords && !hasPrimaryMatch) {
+    if (specificityLevel === "niche") {
+      totalScore = Math.min(totalScore, 30);
+      primaryGated = true;
+    } else if (specificityLevel === "moderate") {
+      totalScore = Math.min(totalScore, 45);
+      primaryGated = true;
+    }
+  }
+
   const clampedScore = Math.max(0, Math.min(100, totalScore));
 
   let category: string;
@@ -976,12 +1142,28 @@ async function calculateMultiFactorScore(
   else category = "longshot";
 
   const rationaleItems: string[] = [];
+
+  if (primaryGated) {
+    rationaleItems.push(`No primary keyword match found — score capped for ${specificityLevel} organization`);
+  }
+
   if (missionResult.score >= 25) rationaleItems.push(`Strong mission alignment (${missionResult.score}/40)`);
   else if (missionResult.score >= 15) rationaleItems.push(`Moderate mission alignment (${missionResult.score}/40)`);
   else rationaleItems.push(`Weak mission alignment (${missionResult.score}/40)`);
 
   if (keywordResult.matchedKeywords.length > 0) {
-    rationaleItems.push(`${keywordResult.matchedKeywords.length} keyword matches (${keywordResult.score}/20)`);
+    const primaryCount = keywordResult.matchedKeywords.filter(k => k.startsWith("[PRIMARY]")).length;
+    const secondaryCount = keywordResult.matchedKeywords.filter(k => k.startsWith("[SECONDARY]")).length;
+    const tertiaryCount = keywordResult.matchedKeywords.filter(k => k.startsWith("[TERTIARY]")).length;
+    const parts: string[] = [];
+    if (primaryCount > 0) parts.push(`${primaryCount} primary`);
+    if (secondaryCount > 0) parts.push(`${secondaryCount} secondary`);
+    if (tertiaryCount > 0) parts.push(`${tertiaryCount} tertiary`);
+    if (parts.length > 0) {
+      rationaleItems.push(`Keyword matches: ${parts.join(", ")} (${keywordResult.score}/20)`);
+    } else {
+      rationaleItems.push(`${keywordResult.matchedKeywords.length} keyword matches (${keywordResult.score}/20)`);
+    }
   }
   rationaleItems.push(`${geoResult.reason} (${geoResult.score}/15)`);
   rationaleItems.push(`${fundingResult.reason} (${fundingResult.score}/15)`);
@@ -1004,6 +1186,8 @@ async function calculateMultiFactorScore(
       fundingReason: fundingResult.reason,
       successProbability: probResult.score,
       probabilityReason: probResult.reason,
+      primaryGated,
+      specificityLevel,
     },
   };
 }
@@ -1389,6 +1573,30 @@ export async function registerRoutes(
       await storage.deleteNonprofit(parseInt(req.params.id));
       res.status(204).send();
     } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/nonprofit/regenerate-matching-profile", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) return res.status(404).json({ message: "No nonprofit profile found" });
+
+      const matchingProfile = await generateMatchingProfile(nonprofit);
+      if (!matchingProfile) {
+        return res.status(500).json({ message: "Failed to generate matching profile" });
+      }
+
+      const updated = await storage.updateNonprofit(nonprofit.id, { matchingProfile } as any);
+      res.json({
+        message: "Matching profile regenerated",
+        matchingProfile: updated.matchingProfile,
+        specificityLevel: matchingProfile.specificityLevel,
+        primaryKeywords: matchingProfile.primaryKeywords?.length || 0,
+        excludedKeywords: matchingProfile.excludedKeywords?.length || 0,
+      });
+    } catch (e: any) {
+      console.error("Matching profile regeneration error:", e.message);
       res.status(500).json({ message: e.message });
     }
   });
@@ -2170,6 +2378,15 @@ ${sourceSections.join("\n\n")}`
           name: profileData.name || "My Nonprofit",
           ...profileData,
         });
+      }
+
+      try {
+        const matchingProfile = await generateMatchingProfile(nonprofit);
+        if (matchingProfile) {
+          nonprofit = await storage.updateNonprofit(nonprofit.id, { matchingProfile } as any);
+        }
+      } catch (mpErr: any) {
+        console.error("Matching profile generation failed (non-fatal):", mpErr.message);
       }
 
       res.json(nonprofit);
