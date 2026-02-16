@@ -65,6 +65,10 @@ export const nonprofits = pgTable("nonprofits", {
     avoidGrantTypes: string[];
   }>(),
   fieldConfidence: jsonb("field_confidence").$type<Record<string, string>>(),
+  discoveryStatus: text("discovery_status").default("idle"),
+  lastDiscoveryRun: timestamp("last_discovery_run"),
+  lastDiscoveryError: text("last_discovery_error"),
+  lastDiscoveryGrantsFound: integer("last_discovery_grants_found"),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 
@@ -137,6 +141,17 @@ export const grantSources = pgTable("grant_sources", {
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 
+export const notifications = pgTable("notifications", {
+  id: serial("id").primaryKey(),
+  nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
+  grantId: integer("grant_id").references(() => grants.id, { onDelete: "cascade" }),
+  type: text("type").notNull(),
+  title: text("title").notNull(),
+  message: text("message").notNull(),
+  read: boolean("read").default(false).notNull(),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
 export const applications = pgTable("applications", {
   id: serial("id").primaryKey(),
   grantId: integer("grant_id").references(() => grants.id, { onDelete: "cascade" }).notNull(),
@@ -157,6 +172,7 @@ export const insertGrantSchema = createInsertSchema(grants).omit({ id: true, dis
 export const insertApplicationSchema = createInsertSchema(applications).omit({ id: true, createdAt: true });
 export const insertGrantFeedbackSchema = createInsertSchema(grantFeedback).omit({ id: true, createdAt: true });
 export const insertGrantSourceSchema = createInsertSchema(grantSources).omit({ id: true, createdAt: true });
+export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
 
 export type Nonprofit = typeof nonprofits.$inferSelect;
 export type InsertNonprofit = z.infer<typeof insertNonprofitSchema>;
@@ -170,3 +186,5 @@ export type GrantFeedback = typeof grantFeedback.$inferSelect;
 export type InsertGrantFeedback = z.infer<typeof insertGrantFeedbackSchema>;
 export type GrantSource = typeof grantSources.$inferSelect;
 export type InsertGrantSource = z.infer<typeof insertGrantSourceSchema>;
+export type Notification = typeof notifications.$inferSelect;
+export type InsertNotification = z.infer<typeof insertNotificationSchema>;

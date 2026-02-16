@@ -39,7 +39,7 @@ import {
   Link,
   Bot,
 } from "lucide-react";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import {
   FOCUS_AREAS,
   FUNDER_TYPES,
@@ -371,12 +371,17 @@ function GrantDetailContent({ grant, onGenerate, generatingApps }: { grant: Gran
 
 interface DiscoveryResult {
   message: string;
-  totalSearched: number;
-  newGrants: number;
-  alreadyExisted?: number;
-  searchQueries: string[];
+  totalFound: number;
+  searchQueries?: string[];
   sourcesUsed?: string[];
-  scoreDistribution: { perfect: number; strong: number; worth: number; longshot: number };
+  scoreDistribution?: { perfect: number; strong: number; worth: number; longshot: number };
+}
+
+interface DiscoveryProgress {
+  current: number;
+  total: number;
+  message: string;
+  phase?: string;
 }
 
 export default function Grants() {
@@ -396,6 +401,19 @@ export default function Grants() {
   const [showLowScores, setShowLowScores] = useState(false);
   const [showAddSource, setShowAddSource] = useState(false);
   const [addSourceUrl, setAddSourceUrl] = useState("");
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryProgress, setDiscoveryProgress] = useState<DiscoveryProgress>({ current: 0, total: 0, message: "" });
+  const [liveGrants, setLiveGrants] = useState<Grant[]>([]);
+  const eventSourceRef = useRef<EventSource | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+    };
+  }, []);
 
   const { data: grants, isLoading } = useQuery<Grant[]>({
     queryKey: ["/api/grants"],
@@ -405,28 +423,95 @@ export default function Grants() {
     queryKey: ["/api/grant-sources"],
   });
 
-  const discoverMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/grants/discover-targeted");
-      return res.json();
-    },
-    onSuccess: (data: DiscoveryResult) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
-      setDiscoveryResult(data);
-      const dist = data.scoreDistribution;
-      const topMatches = dist.perfect + dist.strong + dist.worth;
-      toast({
-        title: "Grant Discovery Complete",
-        description: topMatches > 0
-          ? `Found ${data.newGrants} new grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
-          : `Found ${data.newGrants} grants. Consider updating your profile to improve match quality.`,
-      });
-    },
-    onError: (err: Error) => {
-      toast({ title: "Discovery Error", description: err.message, variant: "destructive" });
-    },
+  const { data: discoveryStatus } = useQuery<{ status: string; lastRun: string | null; grantsFound: number | null }>({
+    queryKey: ["/api/discovery/status"],
+    refetchInterval: discovering ? 5000 : 30000,
   });
+
+  const startDiscovery = useCallback(() => {
+    if (discovering) return;
+    setDiscovering(true);
+    setLiveGrants([]);
+    setDiscoveryResult(null);
+    setDiscoveryProgress({ current: 0, total: 0, message: "Connecting to AI Research Agent..." });
+
+    const eventSource = new EventSource("/api/grants/discover-stream");
+    eventSourceRef.current = eventSource;
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+
+        switch (data.type) {
+          case "status":
+            setDiscoveryProgress(prev => ({ ...prev, message: data.message, phase: data.phase }));
+            break;
+          case "strategy":
+            setDiscoveryProgress({ current: 0, total: data.queries, message: data.message });
+            break;
+          case "progress":
+            setDiscoveryProgress({
+              current: data.current || 0,
+              total: data.total || 0,
+              message: data.message,
+              phase: data.phase,
+            });
+            break;
+          case "grant_found":
+            if (data.grant) {
+              setLiveGrants(prev => [data.grant, ...prev]);
+            }
+            break;
+          case "grant_updated":
+            if (data.grant) {
+              setLiveGrants(prev =>
+                prev.map(g => g.id === data.grant.id ? data.grant : g)
+              );
+            }
+            break;
+          case "complete":
+            setDiscovering(false);
+            eventSourceRef.current = null;
+            setDiscoveryResult({
+              message: data.message,
+              totalFound: data.totalFound,
+              searchQueries: data.searchQueries,
+              sourcesUsed: data.sourcesUsed,
+              scoreDistribution: data.scoreDistribution,
+            });
+            queryClient.invalidateQueries({ queryKey: ["/api/grants"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/dashboard/stats"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/discovery/status"] });
+            const dist = data.scoreDistribution;
+            if (dist) {
+              const topMatches = dist.perfect + dist.strong + dist.worth;
+              toast({
+                title: "Grant Discovery Complete",
+                description: topMatches > 0
+                  ? `Found ${data.totalFound} new grants: ${dist.perfect} excellent, ${dist.strong} strong, ${dist.worth} worth reviewing`
+                  : `Found ${data.totalFound} grants. Consider updating your profile to improve match quality.`,
+              });
+            }
+            eventSource.close();
+            break;
+          case "error":
+            setDiscovering(false);
+            eventSourceRef.current = null;
+            toast({ title: "Discovery Error", description: data.message, variant: "destructive" });
+            eventSource.close();
+            break;
+        }
+      } catch {
+      }
+    };
+
+    eventSource.onerror = () => {
+      setDiscovering(false);
+      eventSourceRef.current = null;
+      eventSource.close();
+    };
+  }, [discovering, toast]);
 
   const rescoreMutation = useMutation({
     mutationFn: async () => {
@@ -571,16 +656,16 @@ export default function Grants() {
             Add Source
           </Button>
           <Button
-            onClick={() => discoverMutation.mutate()}
-            disabled={discoverMutation.isPending}
+            onClick={startDiscovery}
+            disabled={discovering}
             data-testid="button-discover-grants"
           >
-            {discoverMutation.isPending ? (
+            {discovering ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
             ) : (
               <Bot className="w-4 h-4 mr-2" />
             )}
-            {discoverMutation.isPending ? "AI Agent Researching..." : "AI Grant Discovery"}
+            {discovering ? "AI Agent Researching..." : "AI Grant Discovery"}
           </Button>
         </div>
       </div>
@@ -605,25 +690,61 @@ export default function Grants() {
         </div>
       )}
 
-      {discoverMutation.isPending && (
+      {discovering && (
         <Card>
-          <CardContent className="p-4">
+          <CardContent className="p-4 space-y-3">
             <div className="flex items-center gap-3">
               <Loader2 className="w-5 h-5 animate-spin text-primary" />
               <div className="flex-1">
-                <p className="text-sm font-medium">
-                  AI Research Agent is searching the web...
+                <p className="text-sm font-medium" data-testid="text-discovery-status">
+                  {discoveryProgress.message || "AI Research Agent is searching the web..."}
                 </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  The AI agent is building a research strategy from your profile, running 15-20 targeted web searches, analyzing pages for grant opportunities, and scoring relevance. This may take 3-5 minutes.
-                </p>
+                {discoveryProgress.total > 0 && (
+                  <div className="mt-2 space-y-1">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Search {discoveryProgress.current} of {discoveryProgress.total}</span>
+                      <span>{Math.round((discoveryProgress.current / discoveryProgress.total) * 100)}%</span>
+                    </div>
+                    <Progress value={(discoveryProgress.current / discoveryProgress.total) * 100} />
+                  </div>
+                )}
               </div>
             </div>
+            {liveGrants.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <p className="text-xs font-medium text-muted-foreground" data-testid="text-live-grants-count">
+                  {liveGrants.length} grant{liveGrants.length !== 1 ? "s" : ""} found so far
+                </p>
+                <div className="max-h-48 overflow-y-auto space-y-2">
+                  {liveGrants.slice(0, 10).map((g: any) => {
+                    const match = getMatchCategory(g.matchScore);
+                    return (
+                      <div key={g.id} className="flex items-center justify-between gap-2 p-2 rounded-md bg-muted/50" data-testid={`live-grant-${g.id}`}>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-medium truncate">{g.title}</p>
+                          <p className="text-[10px] text-muted-foreground truncate">{g.funder}</p>
+                        </div>
+                        {g.matchScore != null && (
+                          <span className={`text-sm font-bold shrink-0 ${match.textColor}`}>
+                            {g.matchScore}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {liveGrants.length > 10 && (
+                    <p className="text-[10px] text-muted-foreground text-center">
+                      +{liveGrants.length - 10} more...
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
 
-      {discoveryResult && !discoverMutation.isPending && (
+      {discoveryResult && !discovering && (
         <Card>
           <CardContent className="p-4">
             <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -640,6 +761,7 @@ export default function Grants() {
                     <X className="w-3 h-3" />
                   </Button>
                 </div>
+                {discoveryResult.scoreDistribution && (
                 <div className="flex items-center gap-3 flex-wrap" data-testid="text-score-distribution">
                   {discoveryResult.scoreDistribution.perfect > 0 && (
                     <Badge variant="secondary" className="text-xs" data-testid="badge-perfect-matches">
@@ -662,6 +784,7 @@ export default function Grants() {
                     </span>
                   )}
                 </div>
+                )}
                 {discoveryResult.sourcesUsed && discoveryResult.sourcesUsed.length > 0 && (
                   <div className="mt-1">
                     <p className="text-[11px] text-muted-foreground" data-testid="text-sources-used">
@@ -676,7 +799,7 @@ export default function Grants() {
                     </p>
                   </div>
                 )}
-                {discoveryResult.scoreDistribution.perfect + discoveryResult.scoreDistribution.strong + discoveryResult.scoreDistribution.worth === 0 && discoveryResult.newGrants > 0 && (
+                {discoveryResult.scoreDistribution && discoveryResult.scoreDistribution.perfect + discoveryResult.scoreDistribution.strong + discoveryResult.scoreDistribution.worth === 0 && discoveryResult.totalFound > 0 && (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-no-strong-matches">
                     No strong matches found. Try updating your profile with more specific focus areas, or adding programs and service area information to improve matching.
                   </p>
@@ -899,11 +1022,11 @@ export default function Grants() {
                 </p>
                 <div className="flex items-center gap-2 mt-4">
                   <Button
-                    onClick={() => discoverMutation.mutate()}
-                    disabled={discoverMutation.isPending}
+                    onClick={startDiscovery}
+                    disabled={discovering}
                     data-testid="button-discover-empty"
                   >
-                    {discoverMutation.isPending ? (
+                    {discovering ? (
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" />
                     ) : (
                       <Bot className="w-4 h-4 mr-2" />

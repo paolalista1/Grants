@@ -22,6 +22,7 @@ client/src/
     documents.tsx       - Document upload for AI profile extraction
   components/
     app-sidebar.tsx     - Sidebar navigation
+    notification-bell.tsx - Notification bell with unread count badge and popover list
     theme-toggle.tsx    - Dark/light mode toggle
   lib/
     constants.ts        - Match categories, formatters, focus areas
@@ -29,13 +30,14 @@ client/src/
 
 server/
   index.ts              - Express server setup
-  routes.ts             - All API endpoints
+  routes.ts             - All API endpoints (REST + SSE streaming)
   storage.ts            - Database storage layer (IStorage interface)
+  cron.ts               - Background grant discovery cron (runs every 12 hours at 2 AM/PM)
   db.ts                 - Database connection
   seed.ts               - Sample seed data
 
 shared/
-  schema.ts             - Drizzle schema: nonprofits, grants, documents, applications
+  schema.ts             - Drizzle schema: nonprofits, grants, documents, applications, notifications
 ```
 
 ## API Endpoints
@@ -63,6 +65,11 @@ shared/
 - `POST /api/applications/generate` - AI application generation
 - `GET /api/applications/:id/download` - Download as text
 - `GET /api/dashboard/stats` - Dashboard statistics
+- `GET /api/grants/discover-stream` - SSE streaming endpoint for real-time grant discovery
+- `GET /api/notifications` - List notifications with unread count
+- `POST /api/notifications/mark-read/:id` - Mark single notification as read
+- `POST /api/notifications/mark-all-read` - Mark all notifications as read
+- `GET /api/discovery/status` - Get current discovery status (idle/running/error)
 
 ## Key Features
 1. **Document Upload & AI Profile Building** - Upload nonprofit docs, AI extracts profile using VERBATIM language from documents (never paraphrases)

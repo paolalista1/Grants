@@ -1,0 +1,597 @@
+CRITICAL REDESIGN: Move AI grant discovery from manual button click to automated background process.
+
+CURRENT PROBLEM:
+- User clicks "AI Agent Researching" button
+- UI freezes for 3-5 minutes while searching
+- Often times out or fails
+- User has to manually trigger discovery
+
+NEW APPROACH:
+- Background cron job runs AI discovery automatically every 12 hours
+- New grants appear in user's feed as they're discovered
+- User logs in to see fresh grants, no button clicking required
+- Real-time notifications when high-match grants are found
+
+---
+
+## **PART 1: BACKGROUND JOB SYSTEM**
+
+Create a background job that runs the AI research agent automatically:
+```javascript
+// server/jobs/grantDiscoveryJob.js
+
+import cron from 'node-cron';
+import { runGrantResearchAgent } from './aiResearchAgent.js';
+import { notifyUser } from './notifications.js';
+
+// Run grant discovery for all active nonprofits twice daily
+cron.schedule('0 2,14 * * *', async () => {
+  // Runs at 2 AM and 2 PM daily
+  console.log('🤖 Starting automated grant discovery...');
+  
+  try {
+    // Get all active nonprofits
+    const nonprofits = await db.all(`
+      SELECT id, profile_json, last_discovery_run 
+      FROM nonprofits 
+      WHERE active = 1
+    `);
+    
+    console.log(`Running discovery for ${nonprofits.length} nonprofits`);
+    
+    for (const nonprofit of nonprofits) {
+      try {
+        await discoverGrantsForNonprofit(nonprofit);
+        
+        // Rate limiting - don't overwhelm Claude API or search engines
+        await sleep(30000); // 30 seconds between orgs
+        
+      } catch (error) {
+        console.error(`Failed discovery for nonprofit ${nonprofit.id}:`, error);
+      }
+    }
+    
+    console.log('✅ Automated grant discovery complete');
+    
+  } catch (error) {
+    console.error('❌ Grant discovery job failed:', error);
+  }
+});
+
+async function discoverGrantsForNonprofit(nonprofit) {
+  const profile = JSON.parse(nonprofit.profile_json);
+  
+  console.log(`  🔍 Discovering grants for: ${profile.organization_name}`);
+  
+  // Run AI research agent with conservative settings for background job
+  const results = await runGrantResearchAgent(profile, {
+    maxSearchQueries: 10, // Fewer queries for background job
+    maxGrantsToReturn: 30,
+    minRelevanceScore: 70, // Higher threshold for auto-discovery
+    useCache: true
+  });
+  
+  let newGrantsCount = 0;
+  let highPriorityCount = 0;
+  
+  // Save discovered grants
+  for (const grant of results.grants) {
+    // Check if grant already exists
+    const existing = await db.get(
+      'SELECT id FROM grants WHERE application_url = ? OR (funder = ? AND grant_name = ?)',
+      [grant.application_url, grant.funder, grant.grant_name]
+    );
+    
+    if (!existing) {
+      // New grant - insert it
+      await db.run(`
+        INSERT INTO grants (
+          title, funder, amount_min, amount_max, deadline,
+          description, eligibility, application_url, source_url,
+          focus_areas, geographic_scope, grant_type,
+          discovery_method, discovered_at, match_score, match_explanation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        grant.grant_name,
+        grant.funder,
+        grant.amount_min,
+        grant.amount_max,
+        grant.deadline,
+        grant.description,
+        JSON.stringify(grant.eligibility),
+        grant.application_url,
+        grant.source_url,
+        JSON.stringify(grant.focus_areas),
+        grant.geographic_scope,
+        grant.grant_type,
+        'ai_research_agent_auto',
+        grant.discovered_at,
+        grant.score,
+        grant.match_explanation
+      ]);
+      
+      const grantId = await db.get('SELECT last_insert_rowid() as id');
+      
+      // Link grant to nonprofit
+      await db.run(`
+        INSERT INTO nonprofit_grants (nonprofit_id, grant_id, match_score, status)
+        VALUES (?, ?, ?, 'new')
+      `, [nonprofit.id, grantId.id, grant.score]);
+      
+      newGrantsCount++;
+      
+      // Track high-priority grants for notification
+      if (grant.score >= 85) {
+        highPriorityCount++;
+      }
+    }
+  }
+  
+  // Update last discovery timestamp
+  await db.run(
+    'UPDATE nonprofits SET last_discovery_run = ? WHERE id = ?',
+    [new Date().toISOString(), nonprofit.id]
+  );
+  
+  console.log(`  ✅ Found ${newGrantsCount} new grants (${highPriorityCount} high priority)`);
+  
+  // Send notification if high-priority grants found
+  if (highPriorityCount > 0) {
+    await notifyUser(nonprofit.id, {
+      type: 'new_high_priority_grants',
+      count: highPriorityCount,
+      message: `${highPriorityCount} excellent grant matches found!`
+    });
+  }
+  
+  return {
+    newGrants: newGrantsCount,
+    highPriority: highPriorityCount,
+    totalAnalyzed: results.stats.pages_analyzed
+  };
+}
+
+// Start the cron job when server starts
+export function startGrantDiscoveryJobs() {
+  console.log('📅 Grant discovery cron jobs scheduled');
+  console.log('   - Running at 2 AM and 2 PM daily');
+}
+```
+
+---
+
+## **PART 2: INCREMENTAL DISCOVERY (Show Grants as They're Found)**
+
+Instead of waiting for all searches to complete, show grants as they're discovered:
+```javascript
+// server/routes/grants.ts
+
+// WebSocket endpoint for real-time grant discovery updates
+import { WebSocketServer } from 'ws';
+
+const wss = new WebSocketServer({ port: 8080 });
+
+app.post('/api/grants/discover-live', async (req, res) => {
+  const { nonprofitId } = req.body;
+  const sessionId = generateSessionId();
+  
+  res.json({ sessionId, status: 'started' });
+  
+  // Run discovery in background, stream results via WebSocket
+  discoverGrantsLive(nonprofitId, sessionId);
+});
+
+async function discoverGrantsLive(nonprofitId, sessionId) {
+  const nonprofit = await db.get('SELECT * FROM nonprofits WHERE id = ?', [nonprofitId]);
+  const profile = JSON.parse(nonprofit.profile_json);
+  
+  // Get WebSocket connection for this session
+  const ws = getWebSocketConnection(sessionId);
+  
+  // Generate research strategy
+  ws.send(JSON.stringify({
+    type: 'status',
+    message: 'Generating research strategy...'
+  }));
+  
+  const strategy = await generateResearchStrategy(profile);
+  
+  ws.send(JSON.stringify({
+    type: 'strategy',
+    queries: strategy.search_queries.length,
+    message: `Running ${strategy.search_queries.length} targeted searches...`
+  }));
+  
+  // Execute searches one at a time, streaming results
+  let totalGrantsFound = 0;
+  
+  for (let i = 0; i < strategy.search_queries.length; i++) {
+    const query = strategy.search_queries[i];
+    
+    ws.send(JSON.stringify({
+      type: 'progress',
+      current: i + 1,
+      total: strategy.search_queries.length,
+      message: `Searching: "${query}"`
+    }));
+    
+    try {
+      // Run search
+      const results = await web_search(query);
+      
+      // Analyze each result
+      for (const result of results) {
+        const grants = await analyzePageForGrants(result, profile, strategy.red_flags);
+        
+        if (grants && grants.length > 0) {
+          // Score grants immediately
+          for (const grant of grants) {
+            const scored = await scoreGrant(grant, profile);
+            
+            if (scored.score >= 65) {
+              // Save to database
+              const grantId = await saveGrant(scored, nonprofitId);
+              
+              // Send to frontend immediately
+              ws.send(JSON.stringify({
+                type: 'grant_found',
+                grant: scored,
+                count: ++totalGrantsFound
+              }));
+            }
+          }
+        }
+      }
+      
+    } catch (error) {
+      ws.send(JSON.stringify({
+        type: 'error',
+        query: query,
+        error: error.message
+      }));
+    }
+    
+    // Rate limiting
+    await sleep(2000);
+  }
+  
+  ws.send(JSON.stringify({
+    type: 'complete',
+    totalFound: totalGrantsFound,
+    message: `Discovery complete! Found ${totalGrantsFound} relevant grants.`
+  }));
+}
+```
+
+---
+
+## **PART 3: FRONTEND - REAL-TIME GRANT FEED**
+
+Replace the blocking button with a live feed that shows grants as they're discovered:
+```jsx
+// client/components/GrantDiscovery.jsx
+
+import { useState, useEffect } from 'react';
+
+function LiveGrantDiscovery() {
+  const [discovering, setDiscovering] = useState(false);
+  const [status, setStatus] = useState('');
+  const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [newGrants, setNewGrants] = useState([]);
+  const [ws, setWs] = useState(null);
+  
+  const startDiscovery = async () => {
+    setDiscovering(true);
+    setNewGrants([]);
+    
+    // Start discovery session
+    const response = await fetch('/api/grants/discover-live', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonprofitId: currentNonprofitId })
+    });
+    
+    const { sessionId } = await response.json();
+    
+    // Connect to WebSocket for real-time updates
+    const websocket = new WebSocket(`ws://localhost:8080?session=${sessionId}`);
+    
+    websocket.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      
+      switch (data.type) {
+        case 'status':
+          setStatus(data.message);
+          break;
+          
+        case 'strategy':
+          setProgress({ current: 0, total: data.queries });
+          setStatus(data.message);
+          break;
+          
+        case 'progress':
+          setProgress({ current: data.current, total: data.total });
+          setStatus(data.message);
+          break;
+          
+        case 'grant_found':
+          // Add grant to feed immediately
+          setNewGrants(prev => [data.grant, ...prev]);
+          break;
+          
+        case 'complete':
+          setStatus(data.message);
+          setDiscovering(false);
+          // Refresh main grants list
+          window.location.reload();
+          break;
+          
+        case 'error':
+          console.error('Discovery error:', data.error);
+          break;
+      }
+    };
+    
+    setWs(websocket);
+  };
+  
+  return (
+    <div className="grant-discovery">
+      <button 
+        onClick={startDiscovery}
+        disabled={discovering}
+        className="btn-primary"
+      >
+        {discovering ? '🔍 Discovering Grants...' : '🤖 Discover New Grants'}
+      </button>
+      
+      {discovering && (
+        <div className="discovery-status">
+          <div className="progress-bar">
+            <div 
+              className="progress-fill"
+              style={{ width: `${(progress.current / progress.total) * 100}%` }}
+            />
+          </div>
+          <p className="status-text">
+            {status} ({progress.current}/{progress.total})
+          </p>
+        </div>
+      )}
+      
+      {newGrants.length > 0 && (
+        <div className="live-feed">
+          <h3>✨ Grants Found ({newGrants.length})</h3>
+          <div className="grants-stream">
+            {newGrants.map((grant, idx) => (
+              <div key={idx} className="grant-card-mini animate-slide-in">
+                <div className="grant-header">
+                  <h4>{grant.grant_name}</h4>
+                  <span className={`score score-${getScoreClass(grant.score)}`}>
+                    {grant.score}
+                  </span>
+                </div>
+                <p className="grant-funder">{grant.funder}</p>
+                <p className="grant-amount">
+                  ${grant.amount_min?.toLocaleString()} - ${grant.amount_max?.toLocaleString()}
+                </p>
+                <p className="grant-deadline">Deadline: {grant.deadline}</p>
+                <div className="grant-tags">
+                  {grant.focus_areas?.map(tag => (
+                    <span key={tag} className="tag">{tag}</span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+
+---
+
+## **PART 4: AUTOMATIC NOTIFICATIONS**
+
+Alert users when new high-priority grants are found:
+```javascript
+// server/services/notifications.js
+
+async function notifyUser(nonprofitId, notification) {
+  const nonprofit = await db.get(
+    'SELECT email, notification_preferences FROM nonprofits WHERE id = ?',
+    [nonprofitId]
+  );
+  
+  if (!nonprofit) return;
+  
+  const prefs = JSON.parse(nonprofit.notification_preferences || '{}');
+  
+  // Email notification
+  if (prefs.email_enabled !== false) {
+    await sendEmail({
+      to: nonprofit.email,
+      subject: '🎯 New Grant Opportunities Found!',
+      html: `
+        <h2>${notification.message}</h2>
+        <p>We've found ${notification.count} excellent grant matches for your organization.</p>
+        <a href="${process.env.APP_URL}/grants" style="
+          display: inline-block;
+          padding: 12px 24px;
+          background: #2563eb;
+          color: white;
+          text-decoration: none;
+          border-radius: 6px;
+          margin-top: 16px;
+        ">
+          View Grants
+        </a>
+        <p style="margin-top: 24px; color: #666; font-size: 14px;">
+          Discovery runs automatically twice daily. 
+          <a href="${process.env.APP_URL}/settings">Manage notification preferences</a>
+        </p>
+      `
+    });
+  }
+  
+  // In-app notification
+  await db.run(`
+    INSERT INTO notifications (nonprofit_id, type, message, data, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `, [
+    nonprofitId,
+    notification.type,
+    notification.message,
+    JSON.stringify(notification),
+    new Date().toISOString()
+  ]);
+}
+```
+
+---
+
+## **PART 5: SMARTER CACHING TO AVOID REDUNDANT SEARCHES**
+
+Don't re-search the same things every time:
+```javascript
+// server/services/searchCache.js
+
+class SearchCache {
+  // Cache search results for 24 hours
+  async getCachedSearch(query) {
+    const cached = await db.get(`
+      SELECT results, created_at 
+      FROM search_cache 
+      WHERE query = ? AND created_at > datetime('now', '-24 hours')
+    `, [query]);
+    
+    if (cached) {
+      return JSON.parse(cached.results);
+    }
+    
+    return null;
+  }
+  
+  async cacheSearch(query, results) {
+    await db.run(`
+      INSERT OR REPLACE INTO search_cache (query, results, created_at)
+      VALUES (?, ?, ?)
+    `, [query, JSON.stringify(results), new Date().toISOString()]);
+  }
+}
+
+// Use in AI research agent:
+async function executeSearches(searchQueries, nonprofitProfile) {
+  const cache = new SearchCache();
+  const allResults = [];
+  
+  for (const query of searchQueries) {
+    // Check cache first
+    const cached = await cache.getCachedSearch(query);
+    
+    if (cached) {
+      console.log(`  💾 Using cached results for "${query}"`);
+      allResults.push(...cached);
+    } else {
+      console.log(`  🔍 Searching: "${query}"`);
+      const results = await web_search(query);
+      await cache.cacheSearch(query, results);
+      allResults.push(...results);
+      await sleep(1000); // Rate limiting
+    }
+  }
+  
+  return allResults;
+}
+```
+
+---
+
+## **FINAL ARCHITECTURE:**
+USER EXPERIENCE:
+
+User logs in
+Sees fresh grants discovered in last 12 hours
+"15 new grants found since yesterday" badge
+Can optionally click "Discover More Now" for immediate search
+Gets email notification when excellent matches found
+
+BACKGROUND SYSTEM:
+
+Cron job runs at 2 AM and 2 PM daily
+Discovers grants for all active nonprofits
+Caches search results to avoid redundant API calls
+Sends notifications for high-priority matches
+Users see fresh grants automatically, no button required
+
+OPTIONAL LIVE DISCOVERY:
+
+User can trigger immediate discovery
+Grants appear in real-time as found
+Progress updates via WebSocket
+Non-blocking, can browse site while discovering
+
+
+---
+
+## **COPY THIS INTO REPLIT:**
+COMPLETE REDESIGN: Automated background grant discovery + optional live discovery
+REMOVE:
+
+Blocking "AI Agent Researching" button that freezes UI for 5 minutes
+Manual discovery requirement
+
+ADD:
+
+Background cron job (server/jobs/grantDiscoveryJob.js)
+
+Runs twice daily (2 AM, 2 PM)
+Discovers grants for all nonprofits automatically
+Sends notifications for high-priority matches
+
+
+Search result caching (server/services/searchCache.js)
+
+Cache search results for 24 hours
+Avoid redundant API calls
+Faster subsequent discoveries
+
+
+Optional live discovery (server/routes/grants.ts + WebSocket)
+
+User can trigger immediate search
+Grants stream in real-time via WebSocket
+Shows progress, non-blocking
+Completes in background
+
+
+Notification system (server/services/notifications.js)
+
+Email alerts for new high-priority grants
+In-app notification badges
+User-configurable preferences
+
+
+Grant feed UI (client/components/GrantFeed.jsx)
+
+"15 new grants found" badge
+Auto-refreshing feed
+Filter by date discovered
+
+
+
+RESULT:
+
+Users log in to see fresh grants automatically
+No manual clicking required
+Optional immediate discovery if they want more
+Email notifications for excellent matches
+System runs 24/7 in background
+
+Implement cron job first, then WebSocket streaming, then notifications.
+
+---
+
+This transforms your app from "manual search tool" to "automated grant intelligence system" that works 24/7. Users wake up to new grants waiting for them, not a button they have to click and wait 5 minutes for.

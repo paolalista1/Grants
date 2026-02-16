@@ -1,12 +1,13 @@
 import { db } from "./db";
 import {
-  nonprofits, grants, documents, applications, grantFeedback, grantSources,
+  nonprofits, grants, documents, applications, grantFeedback, grantSources, notifications,
   type Nonprofit, type InsertNonprofit,
   type Grant, type InsertGrant,
   type Document, type InsertDocument,
   type Application, type InsertApplication,
   type GrantFeedback, type InsertGrantFeedback,
   type GrantSource, type InsertGrantSource,
+  type Notification, type InsertNotification,
 } from "@shared/schema";
 import { eq, desc, gte, sql, and } from "drizzle-orm";
 
@@ -41,6 +42,12 @@ export interface IStorage {
   createGrantSource(data: InsertGrantSource): Promise<GrantSource>;
   updateGrantSource(id: number, data: Partial<InsertGrantSource>): Promise<GrantSource>;
   deleteGrantSource(id: number): Promise<void>;
+
+  getNotifications(): Promise<Notification[]>;
+  getUnreadNotificationCount(): Promise<number>;
+  createNotification(data: InsertNotification): Promise<Notification>;
+  markNotificationRead(id: number): Promise<void>;
+  markAllNotificationsRead(): Promise<void>;
 
   getDashboardStats(): Promise<{
     newGrantsThisWeek: number;
@@ -178,6 +185,28 @@ export class DatabaseStorage implements IStorage {
 
   async deleteGrantSource(id: number): Promise<void> {
     await db.delete(grantSources).where(eq(grantSources.id, id));
+  }
+
+  async getNotifications(): Promise<Notification[]> {
+    return db.select().from(notifications).orderBy(desc(notifications.createdAt)).limit(50);
+  }
+
+  async getUnreadNotificationCount(): Promise<number> {
+    const result = await db.select({ count: sql<number>`count(*)` }).from(notifications).where(eq(notifications.read, false));
+    return Number(result[0]?.count || 0);
+  }
+
+  async createNotification(data: InsertNotification): Promise<Notification> {
+    const [result] = await db.insert(notifications).values(data).returning();
+    return result;
+  }
+
+  async markNotificationRead(id: number): Promise<void> {
+    await db.update(notifications).set({ read: true }).where(eq(notifications.id, id));
+  }
+
+  async markAllNotificationsRead(): Promise<void> {
+    await db.update(notifications).set({ read: true }).where(eq(notifications.read, false));
   }
 
   async getDashboardStats() {
