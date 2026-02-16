@@ -1877,6 +1877,309 @@ Return ONLY a JSON array.`
   }
 }
 
+interface ResearchStrategy {
+  search_queries: string[];
+  red_flags: string[];
+  expected_sources: string[];
+}
+
+async function generateResearchStrategy(nonprofit: any): Promise<ResearchStrategy> {
+  try {
+    const mp = nonprofit.matchingProfile;
+    const profileSummary = [
+      mp?.coreMission ? `Core Mission: ${mp.coreMission}` : (nonprofit.mission ? `Mission: ${nonprofit.mission}` : ""),
+      mp?.specificityLevel ? `Specificity: ${mp.specificityLevel}` : "",
+      mp?.primaryKeywords?.length ? `Primary Keywords: ${mp.primaryKeywords.join(", ")}` : "",
+      mp?.secondaryKeywords?.length ? `Secondary Keywords: ${mp.secondaryKeywords.join(", ")}` : "",
+      mp?.populationServed?.length ? `Population Served: ${mp.populationServed.join(", ")}` : "",
+      mp?.sectorTags?.length ? `Sector Tags: ${mp.sectorTags.join(", ")}` : "",
+      mp?.excludedKeywords?.length ? `EXCLUDED Terms: ${mp.excludedKeywords.slice(0, 30).join(", ")}` : "",
+      mp?.notOurFocus?.length ? `NOT Our Focus: ${mp.notOurFocus.join("; ")}` : "",
+      nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => p.name).join(", ")}` : "",
+      nonprofit.serviceArea?.length ? `Service Area: ${nonprofit.serviceArea.join(", ")}` : "",
+      nonprofit.state ? `State: ${nonprofit.state}` : "",
+      nonprofit.annualBudget ? `Annual Budget: $${nonprofit.annualBudget.toLocaleString()}` : "",
+    ].filter(Boolean).join("\n");
+
+    const response = await anthropic.messages.create({
+      model: "claude-sonnet-4-5",
+      max_tokens: 4096,
+      messages: [{
+        role: "user",
+        content: `You are an expert grant researcher. Analyze this nonprofit and create a comprehensive web search strategy to find grant opportunities they should pursue.
+
+NONPROFIT PROFILE:
+${profileSummary}
+
+Generate a research strategy with:
+
+1. "search_queries": 15-20 specific web search queries that will find relevant grant opportunities. Mix these types:
+   - Geographic-specific: "[state] nonprofit grants [focus area]"
+   - Industry-specific: "[industry] company foundation grants"
+   - Program-specific: "[program type] funding opportunities nonprofit"
+   - Named funder queries: "[specific foundation/company name] grant program"
+   - Aggregator queries: "GrantWatch [focus area]", "Candid [sector] grants"
+   
+   BE SPECIFIC. Don't say "marine companies" - name actual companies like "Brunswick Corporation Foundation", "Yamaha Marine Group", "West Marine Foundation", "BoatUS Foundation".
+   Don't say "youth foundations" - name actual foundations like "W.K. Kellogg Foundation", "Annie E. Casey Foundation".
+   
+   Include queries combining their specific niche with grant/funding terms. Each query should be 3-8 words and highly targeted.
+
+2. "red_flags": 10-15 phrases that indicate IRRELEVANT results to skip:
+   - "SBIR" or "STTR" (business grants)
+   - "University only" or "academic institutions"
+   - "For-profit" or "startup"
+   - Add specific red flags for this nonprofit's sector
+
+3. "expected_sources": 15-20 specific websites/URLs you expect to find grants on (corporate giving pages, foundation sites, government portals, community foundations, aggregators)
+
+Return ONLY valid JSON:
+{"search_queries": [...], "red_flags": [...], "expected_sources": [...]}`
+      }],
+    });
+
+    const text = response.content[0].type === "text" ? response.content[0].text : "";
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const strategy = JSON.parse(jsonMatch[0]);
+      return {
+        search_queries: (strategy.search_queries || []).filter((q: string) => typeof q === "string" && q.length > 3).slice(0, 20),
+        red_flags: (strategy.red_flags || []).filter((f: string) => typeof f === "string"),
+        expected_sources: (strategy.expected_sources || []).filter((s: string) => typeof s === "string"),
+      };
+    }
+    console.error("Failed to parse research strategy from Claude");
+    return { search_queries: [], red_flags: [], expected_sources: [] };
+  } catch (err: any) {
+    console.error(`Research strategy generation failed: ${err.message}`);
+    return { search_queries: [], red_flags: [], expected_sources: [] };
+  }
+}
+
+interface AgentSearchResult {
+  url: string;
+  title: string;
+  snippet: string;
+  sourceQuery: string;
+}
+
+async function runAgentWebSearch(queries: string[], maxResultsPerQuery: number = 10): Promise<AgentSearchResult[]> {
+  const allResults: AgentSearchResult[] = [];
+  const seenUrls = new Set<string>();
+
+  const SKIP_DOMAINS = ["youtube.com", "facebook.com", "twitter.com", "linkedin.com", "wikipedia.org", "reddit.com", "instagram.com", "tiktok.com", "pinterest.com"];
+
+  for (const query of queries) {
+    let foundFromQuery = 0;
+    try {
+      console.log(`  AI Search: "${query}"`);
+
+      const response = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 8192,
+        tools: [{
+          type: "web_search_20250305" as any,
+          name: "web_search",
+          max_uses: maxResultsPerQuery,
+        }],
+        messages: [{
+          role: "user",
+          content: `Search the web for: ${query}
+
+Find grant opportunities, foundation giving pages, corporate grant programs, and government funding opportunities. Return the search results.`
+        }],
+      });
+
+      for (const block of response.content) {
+        if (block.type === "text" && block.text) {
+          const urlMatches = block.text.match(/https?:\/\/[^\s\)\]\}"'<>]+/g);
+          if (urlMatches) {
+            for (const url of urlMatches) {
+              const cleanUrl = url.replace(/[.,;:]+$/, "");
+              const normalizedUrl = cleanUrl.split("?")[0].split("#")[0].toLowerCase();
+              if (!seenUrls.has(normalizedUrl) && !SKIP_DOMAINS.some(d => normalizedUrl.includes(d))) {
+                seenUrls.add(normalizedUrl);
+                allResults.push({
+                  url: cleanUrl,
+                  title: "",
+                  snippet: "",
+                  sourceQuery: query,
+                });
+                foundFromQuery++;
+              }
+            }
+          }
+        }
+        if ((block as any).type === "web_search_tool_result") {
+          const searchResults = (block as any).content || [];
+          for (const sr of searchResults) {
+            if (sr.type === "web_search_result" && sr.url) {
+              const normalizedUrl = sr.url.split("?")[0].split("#")[0].toLowerCase();
+              if (!seenUrls.has(normalizedUrl) && !SKIP_DOMAINS.some(d => normalizedUrl.includes(d))) {
+                seenUrls.add(normalizedUrl);
+                allResults.push({
+                  url: sr.url,
+                  title: sr.title || "",
+                  snippet: sr.snippet || sr.page_snippet || "",
+                  sourceQuery: query,
+                });
+                foundFromQuery++;
+              }
+            }
+          }
+        }
+      }
+
+      if (foundFromQuery === 0) {
+        console.log(`  AI search returned 0 results for "${query}", falling back to direct web search...`);
+        const fallbackResults = await searchWebForGrants(query, 6);
+        for (const r of fallbackResults) {
+          const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
+          if (!seenUrls.has(normalizedUrl)) {
+            seenUrls.add(normalizedUrl);
+            allResults.push({ ...r, sourceQuery: query });
+          }
+        }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
+    } catch (err: any) {
+      console.error(`  AI search failed for "${query}": ${err.message}`);
+      const fallbackResults = await searchWebForGrants(query, 6);
+      for (const r of fallbackResults) {
+        const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
+        if (!seenUrls.has(normalizedUrl)) {
+          seenUrls.add(normalizedUrl);
+          allResults.push({ ...r, sourceQuery: query });
+        }
+      }
+    }
+  }
+
+  console.log(`  AI Agent found ${allResults.length} unique URLs across ${queries.length} searches`);
+  return allResults;
+}
+
+async function agentAnalyzePages(
+  searchResults: AgentSearchResult[],
+  nonprofit: any,
+  redFlags: string[]
+): Promise<Array<{title: string; funder: string; url: string; description: string; amountMin: string; amountMax: string; deadline: string; focusAreas: string[]; geographicScope: string; statesEligible: string[]; eligibility: string; funderType: string; grantType: string; applicationUrl: string}>> {
+  const allGrants: Array<{title: string; funder: string; url: string; description: string; amountMin: string; amountMax: string; deadline: string; focusAreas: string[]; geographicScope: string; statesEligible: string[]; eligibility: string; funderType: string; grantType: string; applicationUrl: string}> = [];
+
+  const pagesToAnalyze = searchResults.filter(r => {
+    const url = r.url.toLowerCase();
+    return !url.includes("grants.gov") &&
+      !url.endsWith(".pdf") &&
+      !url.endsWith(".doc") &&
+      !url.endsWith(".docx");
+  }).slice(0, 50);
+
+  const profileSummary = [
+    nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+    nonprofit.programs?.length ? `Programs: ${(nonprofit.programs as any[]).map((p: any) => p.name).join(", ")}` : "",
+    nonprofit.grantMatchingTerms?.length ? `Focus: ${(nonprofit.grantMatchingTerms as string[]).slice(0, 20).join(", ")}` : "",
+    nonprofit.serviceArea?.length ? `Location: ${nonprofit.serviceArea.join(", ")}` : "",
+    nonprofit.state ? `State: ${nonprofit.state}` : "",
+  ].filter(Boolean).join("\n");
+
+  const redFlagsStr = redFlags.length > 0 ? redFlags.join(", ") : "SBIR, STTR, for-profit, startup, university-only";
+
+  const batchSize = 5;
+  for (let i = 0; i < pagesToAnalyze.length; i += batchSize) {
+    const batch = pagesToAnalyze.slice(i, i + batchSize);
+    console.log(`  Analyzing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(pagesToAnalyze.length / batchSize)} (${batch.length} pages)...`);
+
+    const batchPromises = batch.map(async (result) => {
+      try {
+        const page = await scrapeGrantPage(result.url);
+        if (!page || page.content.length < 100) return [];
+
+        const pageContent = page.content.slice(0, 5000);
+
+        const response = await anthropic.messages.create({
+          model: "claude-sonnet-4-5",
+          max_tokens: 4096,
+          messages: [{
+            role: "user",
+            content: `Analyze this webpage to extract REAL grant/funding opportunities for nonprofits.
+
+URL: ${result.url}
+Page Title: ${page.title || result.title}
+Search Context: "${result.sourceQuery}"
+${result.snippet ? `Snippet: ${result.snippet}` : ""}
+
+PAGE CONTENT:
+${pageContent}
+
+NONPROFIT SEEKING GRANTS:
+${profileSummary}
+
+RED FLAGS (Skip if page primarily contains these):
+${redFlagsStr}
+
+TASK:
+1. Does this page describe actual, currently open grant opportunities for nonprofits?
+2. If YES, extract ALL grant opportunities from the page
+3. If NO (news articles, expired grants, tips, for-profit only), return empty array
+
+For each REAL grant, return:
+{
+  "title": "Exact grant program name",
+  "funder": "Organization offering the grant",
+  "url": "${result.url}",
+  "description": "What this grant funds (from the page content, never invent)",
+  "amountMin": "Minimum $ amount or 'Not specified'",
+  "amountMax": "Maximum $ amount or 'Not specified'",
+  "deadline": "YYYY-MM-DD or 'Rolling' or 'Not specified'",
+  "focusAreas": ["area1", "area2"],
+  "geographicScope": "national|state|regional|local|unknown",
+  "statesEligible": ["FL"] or [],
+  "eligibility": "Requirements or 'Not specified'",
+  "funderType": "foundation|corporate|government|community_foundation",
+  "grantType": "operating|project|capital|capacity_building|unknown",
+  "applicationUrl": "Direct link or 'Not specified'"
+}
+
+CRITICAL RULES:
+- ONLY extract grants that ACTUALLY exist on this page
+- NEVER invent or fabricate grant programs
+- If deadline has passed or program ended, skip it
+- If it's just news/tips/articles about grants, return []
+- Be conservative: if unsure, skip it
+
+Return ONLY a JSON array (or empty []).`
+          }],
+        });
+
+        const text = response.content[0].type === "text" ? response.content[0].text : "";
+        const jsonMatch = text.match(/\[[\s\S]*\]/);
+        if (jsonMatch) {
+          const grants = JSON.parse(jsonMatch[0]);
+          return grants.filter((g: any) => g.title && g.funder);
+        }
+        return [];
+      } catch (err: any) {
+        console.error(`  Failed to analyze ${result.url}: ${err.message}`);
+        return [];
+      }
+    });
+
+    const batchResults = await Promise.allSettled(batchPromises);
+    for (const result of batchResults) {
+      if (result.status === "fulfilled" && Array.isArray(result.value)) {
+        allGrants.push(...result.value);
+      }
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+
+  console.log(`  AI Agent extracted ${allGrants.length} grant opportunities from ${pagesToAnalyze.length} pages`);
+  return allGrants;
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -2445,11 +2748,25 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
 
       console.log("Targeted Discovery Step 1: Loading nonprofit profile...");
 
-      console.log("Targeted Discovery Step 2: Generating targeted search queries...");
-      const targetedQueries = await generateTargetedSearchQueries(nonprofit);
-      if (targetedQueries.length === 0) {
+      console.log("Targeted Discovery Step 2: AI Research Agent generating strategy...");
+      let researchStrategy = await generateResearchStrategy(nonprofit);
+
+      if (researchStrategy.search_queries.length < 5) {
+        console.log("Research strategy insufficient, falling back to targeted query generation...");
+        const targetedQueries = await generateTargetedSearchQueries(nonprofit);
+        if (targetedQueries.length > 0) {
+          researchStrategy = {
+            search_queries: targetedQueries.map(q => q.query),
+            red_flags: researchStrategy.red_flags.length > 0 ? researchStrategy.red_flags : ["SBIR", "STTR", "for-profit", "startup", "university-only", "academic institutions"],
+            expected_sources: researchStrategy.expected_sources,
+          };
+          console.log(`Fallback: Using ${researchStrategy.search_queries.length} targeted queries`);
+        }
+      }
+
+      if (researchStrategy.search_queries.length === 0) {
         return res.json({
-          message: "Could not generate search queries",
+          message: "Could not generate research strategy",
           totalSearched: 0,
           newGrants: 0,
           searchQueries: [],
@@ -2458,32 +2775,24 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
           grants: [],
         });
       }
-      console.log(`Generated ${targetedQueries.length} targeted queries:`, targetedQueries.map(q => `[${q.tier}/${q.source}] ${q.query}`));
+      console.log(`AI Research Agent strategy: ${researchStrategy.search_queries.length} queries, ${researchStrategy.red_flags.length} red flags, ${researchStrategy.expected_sources.length} expected sources`);
 
-      console.log("Targeted Discovery Step 3: Getting curated + AI-generated sources...");
-      const [allCuratedSources, aiSources] = await Promise.all([
-        storage.getGrantSources(),
-        generateRelevantSources(nonprofit),
-      ]);
-      const curatedSources = filterSourcesByProfile(allCuratedSources, nonprofit);
-      const sourcesUsed: string[] = [];
-      for (const s of curatedSources) {
-        if (s.enabled) sourcesUsed.push(s.name);
+      const federalKeywords = [
+        ...(nonprofit.matchingProfile?.primaryKeywords || []).slice(0, 5),
+        ...(nonprofit.matchingProfile?.secondaryKeywords || []).slice(0, 3),
+      ];
+      if (federalKeywords.length === 0 && nonprofit.grantMatchingTerms?.length) {
+        federalKeywords.push(...(nonprofit.grantMatchingTerms as string[]).slice(0, 5));
       }
-      for (const s of aiSources) {
-        sourcesUsed.push(s.name);
-      }
-      console.log(`Sources: ${curatedSources.length} curated (from ${allCuratedSources.length} total) + ${aiSources.length} AI-generated`);
 
-      console.log("Targeted Discovery Step 4: Executing federal searches...");
-      const federalQueries = targetedQueries.filter(q => q.source === "federal" || q.source === "both");
+      console.log("Targeted Discovery Step 3: Executing federal searches...");
       const allFederalHits: GrantsGovSearchHit[] = [];
       const seenFederalIds = new Set<string>();
 
-      for (const tq of federalQueries) {
+      for (const keyword of federalKeywords) {
         if (allFederalHits.length >= 40) break;
         const remaining = 40 - allFederalHits.length;
-        const hits = await searchGrantsGov(tq.query, Math.min(15, remaining));
+        const hits = await searchGrantsGov(keyword, Math.min(15, remaining));
         for (const hit of hits) {
           if (!seenFederalIds.has(hit.id) && allFederalHits.length < 40) {
             seenFederalIds.add(hit.id);
@@ -2493,51 +2802,53 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       }
       console.log(`Federal search found ${allFederalHits.length} unique opportunities`);
 
-      console.log("Targeted Discovery Step 5: Executing web searches...");
-      const webQueries = targetedQueries.filter(q => q.source === "web" || q.source === "both");
-      const allWebResults: Array<{title: string; url: string; snippet: string}> = [];
-      const seenUrls = new Set<string>();
+      console.log("Targeted Discovery Step 4: AI Research Agent searching the web...");
+      let agentResults = await runAgentWebSearch(researchStrategy.search_queries, 10);
 
-      for (const src of curatedSources) {
-        if (src.enabled && src.url) {
-          const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
-          if (!seenUrls.has(normalizedUrl)) {
-            seenUrls.add(normalizedUrl);
-            allWebResults.push({ title: src.name, url: src.url, snippet: `Grant source: ${src.name} (${src.category || "unknown"})` });
+      if (agentResults.length < 5) {
+        console.log(`AI web search only found ${agentResults.length} results, supplementing with curated sources + direct web search...`);
+        const [allCuratedSources, aiSources] = await Promise.all([
+          storage.getGrantSources(),
+          generateRelevantSources(nonprofit),
+        ]);
+        const curatedSources = filterSourcesByProfile(allCuratedSources, nonprofit);
+        const seenUrls = new Set(agentResults.map(r => r.url.split("?")[0].split("#")[0].toLowerCase()));
+
+        for (const src of curatedSources) {
+          if (src.enabled && src.url) {
+            const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
+            if (!seenUrls.has(normalizedUrl)) {
+              seenUrls.add(normalizedUrl);
+              agentResults.push({ url: src.url, title: src.name, snippet: `Grant source: ${src.name}`, sourceQuery: "curated" });
+            }
           }
         }
-      }
-
-      for (const src of aiSources) {
-        if (src.url) {
-          const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
-          if (!seenUrls.has(normalizedUrl)) {
-            seenUrls.add(normalizedUrl);
-            allWebResults.push({ title: src.name, url: src.url, snippet: `AI-identified source: ${src.name}` });
+        for (const src of aiSources) {
+          if (src.url) {
+            const normalizedUrl = src.url.split("?")[0].split("#")[0].toLowerCase();
+            if (!seenUrls.has(normalizedUrl)) {
+              seenUrls.add(normalizedUrl);
+              agentResults.push({ url: src.url, title: src.name, snippet: `AI source: ${src.name}`, sourceQuery: src.searchQuery });
+            }
           }
         }
-      }
 
-      const allWebQueryStrings: string[] = webQueries.map(q => q.query);
-      for (const src of aiSources) {
-        allWebQueryStrings.push(src.searchQuery);
-      }
-
-      const maxWebResults = 80;
-      const webQueryLimit = allWebQueryStrings.slice(0, 20);
-      for (const query of webQueryLimit) {
-        if (allWebResults.length >= maxWebResults) break;
-        const remaining = maxWebResults - allWebResults.length;
-        const results = await searchWebForGrants(query, Math.min(6, remaining));
-        for (const r of results) {
-          const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
-          if (!seenUrls.has(normalizedUrl) && allWebResults.length < maxWebResults) {
-            seenUrls.add(normalizedUrl);
-            allWebResults.push(r);
+        for (const query of researchStrategy.search_queries.slice(0, 10)) {
+          if (agentResults.length >= 80) break;
+          const webResults = await searchWebForGrants(query, 6);
+          for (const r of webResults) {
+            const normalizedUrl = r.url.split("?")[0].split("#")[0].toLowerCase();
+            if (!seenUrls.has(normalizedUrl)) {
+              seenUrls.add(normalizedUrl);
+              agentResults.push({ ...r, sourceQuery: query });
+            }
           }
         }
+        console.log(`After fallback: ${agentResults.length} total URLs to analyze`);
       }
-      console.log(`Web search found ${allWebResults.length} unique pages to analyze (${curatedSources.length} curated, ${aiSources.filter(s => s.url).length} AI-sourced, rest from web search)`);
+
+      const sourcesUsed = [...new Set(researchStrategy.expected_sources)];
+      console.log(`AI Agent web search found ${agentResults.length} unique pages`);
 
       console.log("Targeted Discovery Step 5b: Processing federal grant details...");
       const federalGrants: any[] = [];
@@ -2598,16 +2909,9 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
       }
       console.log(`Processed ${federalGrants.length} new federal grants`);
 
-      console.log("Targeted Discovery Step 5c: Extracting web grants...");
-      const batchSize = 10;
-      const allExtractedWeb: any[] = [];
-      for (let i = 0; i < allWebResults.length; i += batchSize) {
-        const batch = allWebResults.slice(i, i + batchSize);
-        console.log(`  Processing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(allWebResults.length / batchSize)} (${batch.length} URLs)...`);
-        const extracted = await extractGrantsFromSearchResults(batch, nonprofit);
-        allExtractedWeb.push(...extracted);
-      }
-      console.log(`Extracted ${allExtractedWeb.length} web grant opportunities from ${allWebResults.length} URLs`);
+      console.log("Targeted Discovery Step 5c: AI Agent analyzing pages for grants...");
+      const allExtractedWeb = await agentAnalyzePages(agentResults, nonprofit, researchStrategy.red_flags);
+      console.log(`AI Agent extracted ${allExtractedWeb.length} web grant opportunities from ${agentResults.length} pages`);
 
       console.log("Targeted Discovery Step 6: Deduplicating...");
       const allCandidates: any[] = [];
@@ -2766,14 +3070,14 @@ Return ONLY a JSON array: [{"term": "string", "reason": "string", "relevance": "
         longshot: savedGrants.filter((g: any) => g.matchScore < 50).length,
       };
 
-      const totalSearched = allFederalHits.length + allWebResults.length;
-      console.log(`Targeted discovery complete. ${newCount} new grants: ${scoreDist.perfect} perfect, ${scoreDist.strong} strong, ${scoreDist.worth} worth, ${scoreDist.longshot} longshot`);
+      const totalSearched = allFederalHits.length + agentResults.length;
+      console.log(`AI Research Agent complete. ${newCount} new grants: ${scoreDist.perfect} perfect, ${scoreDist.strong} strong, ${scoreDist.worth} worth, ${scoreDist.longshot} longshot`);
 
       res.json({
-        message: `Discovered ${newCount} grants from unified targeted search (${allFederalHits.length} federal + ${allWebResults.length} web sources)`,
+        message: `AI Research Agent discovered ${newCount} grants (${allFederalHits.length} federal + ${agentResults.length} web pages analyzed across ${researchStrategy.search_queries.length} searches)`,
         totalSearched,
         newGrants: newCount,
-        searchQueries: targetedQueries.map(q => q.query),
+        searchQueries: researchStrategy.search_queries,
         sourcesUsed,
         scoreDistribution: scoreDist,
         grants: savedGrants,

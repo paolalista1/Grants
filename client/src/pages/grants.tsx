@@ -37,6 +37,7 @@ import {
   EyeOff,
   Plus,
   Link,
+  Bot,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import {
@@ -577,9 +578,9 @@ export default function Grants() {
             {discoverMutation.isPending ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
             ) : (
-              <Sparkles className="w-4 h-4 mr-2" />
+              <Bot className="w-4 h-4 mr-2" />
             )}
-            {discoverMutation.isPending ? "Discovering..." : "Discover Grants"}
+            {discoverMutation.isPending ? "AI Agent Researching..." : "AI Grant Discovery"}
           </Button>
         </div>
       </div>
@@ -611,10 +612,10 @@ export default function Grants() {
               <Loader2 className="w-5 h-5 animate-spin text-primary" />
               <div className="flex-1">
                 <p className="text-sm font-medium">
-                  Discovering grants from {grantSources?.length || 0}+ sources...
+                  AI Research Agent is searching the web...
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  AI is building targeted search queries from your profile, then searching federal databases, corporate giving programs, private foundations, and community foundations. This may take a few minutes.
+                  The AI agent is building a research strategy from your profile, running 15-20 targeted web searches, analyzing pages for grant opportunities, and scoring relevance. This may take 3-5 minutes.
                 </p>
               </div>
             </div>
@@ -891,10 +892,10 @@ export default function Grants() {
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
             {grants && grants.length === 0 ? (
               <>
-                <Sparkles className="w-10 h-10 text-muted-foreground mb-3" />
+                <Bot className="w-10 h-10 text-muted-foreground mb-3" />
                 <p className="text-sm font-medium">No grants discovered yet</p>
                 <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                  Click "Discover Grants" to search federal, foundation, and corporate grant sources tailored to your nonprofit's profile
+                  Click "AI Grant Discovery" to launch an AI research agent that searches the entire web for grants matching your nonprofit's profile
                 </p>
                 <div className="flex items-center gap-2 mt-4">
                   <Button
@@ -905,9 +906,9 @@ export default function Grants() {
                     {discoverMutation.isPending ? (
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" />
                     ) : (
-                      <Sparkles className="w-4 h-4 mr-2" />
+                      <Bot className="w-4 h-4 mr-2" />
                     )}
-                    Discover Grants
+                    AI Grant Discovery
                   </Button>
                   <Button
                     variant="outline"
