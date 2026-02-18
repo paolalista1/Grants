@@ -31,8 +31,13 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Copy,
+  ExternalLink,
+  TrendingUp,
+  MessageSquare,
+  Check,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { formatCurrency } from "@/lib/constants";
 import type { Application, Grant } from "@shared/schema";
 
@@ -46,6 +51,8 @@ type ResponseMeta = {
   suggestions: string[];
   sourceLibraryIds: number[];
 };
+
+type SuccessStats = Record<string, { applied: number; won: number; winRate: number }>;
 
 const statusConfig: Record<string, { label: string; icon: React.ElementType; color: string }> = {
   drafting: { label: "Drafting", icon: Pencil, color: "text-amber-600 dark:text-amber-400" },
@@ -104,19 +111,54 @@ function ResponseEditor({
   answer,
   meta,
   onUpdate,
+  originalResponses,
 }: {
   appId: number;
   question: string;
   answer: string;
   meta?: ResponseMeta;
   onUpdate: (text: string) => void;
+  originalResponses: Record<string, string>;
 }) {
   const { toast } = useToast();
   const [expanded, setExpanded] = useState(true);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [refining, setRefining] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const baselineRef = useRef(originalResponses[question] || "");
 
   const wordCount = answer.split(/\s+/).filter(Boolean).length;
+
+  const trackEditMutation = useMutation({
+    mutationFn: async ({ original, edited: editedText }: { original: string; edited: string }) => {
+      await apiRequest("POST", "/api/edits/track", {
+        applicationId: appId,
+        questionId: question,
+        originalText: original,
+        editedText,
+      });
+    },
+  });
+
+  const handleBlur = useCallback(() => {
+    if (answer !== baselineRef.current && answer.trim() !== "") {
+      setEdited(true);
+      trackEditMutation.mutate({ original: baselineRef.current, edited: answer });
+      baselineRef.current = answer;
+    }
+  }, [answer]);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(answer);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast({ title: "Failed to copy", variant: "destructive" });
+    }
+  };
 
   const refineMutation = useMutation({
     mutationFn: async (action: string) => {
@@ -130,7 +172,8 @@ function ResponseEditor({
     },
     onSuccess: (data: { refinedText: string; wordCount: number; action: string }) => {
       onUpdate(data.refinedText);
-      toast({ title: "Response refined", description: `${data.action.replace("_", " ")} applied successfully` });
+      baselineRef.current = data.refinedText;
+      toast({ title: "Response refined", description: `${data.action.replace("_", " ")} applied` });
       setRefining(null);
     },
     onError: (err: Error) => {
@@ -156,6 +199,12 @@ function ResponseEditor({
           <h4 className="text-sm font-medium truncate">{question}</h4>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {edited && (
+            <Badge variant="outline" className="text-[10px]">
+              <Pencil className="w-2.5 h-2.5 mr-0.5" />
+              Edited
+            </Badge>
+          )}
           <span className="text-xs text-muted-foreground">{wordCount} words</span>
           {meta?.confidence && (
             <Badge variant="outline" className="text-[10px]">
@@ -170,11 +219,21 @@ function ResponseEditor({
           <Textarea
             value={answer}
             onChange={(e) => onUpdate(e.target.value)}
+            onBlur={handleBlur}
             className="min-h-[160px] text-sm"
             data-testid={`textarea-response-${question.slice(0, 20)}`}
           />
 
           <div className="flex items-center gap-1 flex-wrap">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleCopy}
+              data-testid={`button-copy-${question.slice(0, 10)}`}
+            >
+              {copied ? <Check className="w-3 h-3 mr-1" /> : <Copy className="w-3 h-3 mr-1" />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -255,9 +314,7 @@ function ResponseEditor({
               {showSuggestions && (
                 <div className="text-xs space-y-1 p-2 rounded-md bg-muted/50">
                   {meta.suggestions.map((s, i) => (
-                    <p key={i} className="text-muted-foreground">
-                      {s}
-                    </p>
+                    <p key={i} className="text-muted-foreground">{s}</p>
                   ))}
                 </div>
               )}
@@ -269,14 +326,112 @@ function ResponseEditor({
   );
 }
 
+function OutcomeFeedbackPanel({
+  app,
+  onOutcomeSubmit,
+  isPending,
+}: {
+  app: AppWithGrant;
+  onOutcomeSubmit: (outcome: string, feedback: string) => void;
+  isPending: boolean;
+}) {
+  const [feedback, setFeedback] = useState("");
+  const isDecided = app.outcome === "awarded" || app.outcome === "rejected";
+
+  if (app.status !== "submitted" && app.status !== "awarded" && app.status !== "rejected") {
+    return null;
+  }
+
+  return (
+    <div className="border rounded-md p-3 space-y-3" data-testid="panel-outcome-feedback">
+      <div className="flex items-center gap-2">
+        <MessageSquare className="w-4 h-4 text-muted-foreground" />
+        <h4 className="text-sm font-medium" data-testid="text-outcome-title">
+          {isDecided ? "Outcome Recorded" : "Record Outcome"}
+        </h4>
+      </div>
+
+      {!isDecided && (
+        <>
+          <p className="text-xs text-muted-foreground">
+            When you hear back, record the outcome so the system can learn what works for future applications.
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onOutcomeSubmit("awarded", feedback)}
+              disabled={isPending}
+              data-testid="button-outcome-awarded"
+            >
+              <Award className="w-3 h-3 mr-1" />
+              Awarded
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onOutcomeSubmit("rejected", feedback)}
+              disabled={isPending}
+              data-testid="button-outcome-rejected"
+            >
+              <XCircle className="w-3 h-3 mr-1" />
+              Rejected
+            </Button>
+          </div>
+          <Textarea
+            placeholder="What worked well? What could be improved? (Optional but helps the system learn)"
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            className="min-h-[80px] text-sm"
+            data-testid="textarea-outcome-feedback"
+          />
+        </>
+      )}
+
+      {isDecided && (
+        <div className="text-xs text-muted-foreground">
+          <Badge variant={app.outcome === "awarded" ? "default" : "secondary"} className="mb-2" data-testid="badge-outcome-result">
+            {app.outcome === "awarded" ? "Awarded" : "Rejected"}
+          </Badge>
+          <p>Outcome recorded. The system is learning from this result to improve future applications.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SuccessInsightsBar({ stats }: { stats: SuccessStats }) {
+  const entries = Object.entries(stats).filter(([_, s]) => s.applied > 0);
+  if (entries.length === 0) return null;
+
+  return (
+    <div className="flex items-center gap-3 flex-wrap p-2 rounded-md bg-muted" data-testid="panel-success-insights">
+      <div className="flex items-center gap-1 text-xs font-medium">
+        <TrendingUp className="w-3.5 h-3.5" />
+        Win Rates:
+      </div>
+      {entries.map(([type, s]) => (
+        <Badge key={type} variant="outline" className="text-[10px]" data-testid={`badge-win-rate-${type}`}>
+          {type}: {Math.round(s.winRate * 100)}% ({s.won}/{s.applied})
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
 export default function Applications() {
   const { toast } = useToast();
   const [selectedApp, setSelectedApp] = useState<AppWithGrant | null>(null);
   const [editedResponses, setEditedResponses] = useState<Record<string, string>>({});
+  const [originalResponses, setOriginalResponses] = useState<Record<string, string>>({});
   const [tab, setTab] = useState("all");
 
   const { data: apps, isLoading } = useQuery<AppWithGrant[]>({
     queryKey: ["/api/applications"],
+  });
+
+  const { data: insights } = useQuery<{ stats: SuccessStats }>({
+    queryKey: ["/api/success-insights"],
   });
 
   const updateMutation = useMutation({
@@ -286,6 +441,20 @@ export default function Applications() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/applications"] });
       toast({ title: "Application updated" });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const outcomeMutation = useMutation({
+    mutationFn: async ({ id, outcome, userFeedback }: { id: number; outcome: string; userFeedback: string }) => {
+      await apiRequest("POST", `/api/applications/${id}/outcome`, { outcome, userFeedback });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/applications"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/success-insights"] });
+      toast({ title: "Outcome recorded", description: "The system will learn from this result" });
     },
     onError: (err: Error) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -323,6 +492,7 @@ export default function Applications() {
 
   const responseMeta = selectedApp?.responseMeta as Record<string, ResponseMeta> | undefined;
   const funderPriorities = selectedApp?.funderPriorities as string[] | undefined;
+  const successStats = insights?.stats || {};
 
   return (
     <div className="p-6 space-y-4 max-w-7xl mx-auto">
@@ -334,6 +504,8 @@ export default function Applications() {
           Review, edit, and refine your AI-generated grant applications
         </p>
       </div>
+
+      <SuccessInsightsBar stats={successStats} />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList data-testid="tabs-app-status">
@@ -362,10 +534,10 @@ export default function Applications() {
               key={app.id}
               app={app}
               onClick={() => {
+                const responses = (app.generatedResponses as Record<string, string>) || {};
                 setSelectedApp(app);
-                setEditedResponses(
-                  (app.generatedResponses as Record<string, string>) || {}
-                );
+                setEditedResponses({ ...responses });
+                setOriginalResponses({ ...responses });
               }}
             />
           ))}
@@ -415,6 +587,17 @@ export default function Applications() {
                     ))}
                   </div>
                 )}
+                {selectedApp.grant?.applicationUrl && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => window.open(selectedApp.grant!.applicationUrl!, "_blank")}
+                    data-testid="button-open-grant-site"
+                  >
+                    <ExternalLink className="w-3 h-3 mr-1" />
+                    Open Grant Application
+                  </Button>
+                )}
               </div>
 
               <ScrollArea className="flex-1 -mx-6 px-6">
@@ -426,6 +609,7 @@ export default function Applications() {
                       question={question}
                       answer={answer}
                       meta={responseMeta?.[question]}
+                      originalResponses={originalResponses}
                       onUpdate={(text) =>
                         setEditedResponses((prev) => ({
                           ...prev,
@@ -466,6 +650,19 @@ export default function Applications() {
                       </div>
                     </div>
                   )}
+
+                  <OutcomeFeedbackPanel
+                    app={selectedApp}
+                    isPending={outcomeMutation.isPending}
+                    onOutcomeSubmit={(outcome, feedback) => {
+                      outcomeMutation.mutate({
+                        id: selectedApp.id,
+                        outcome,
+                        userFeedback: feedback,
+                      });
+                      setSelectedApp({ ...selectedApp, outcome });
+                    }}
+                  />
                 </div>
               </ScrollArea>
 

@@ -189,6 +189,79 @@ export const applications = pgTable("applications", {
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 
+export const writingProfiles = pgTable("writing_profiles", {
+  id: serial("id").primaryKey(),
+  nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
+  writingStyle: jsonb("writing_style").$type<{
+    tone: string;
+    voice: string;
+    formalityLevel: number;
+    prefersShortSentences: boolean;
+    prefersDataHeavy: boolean;
+    prefersStorytelling: boolean;
+    prefersSpecificExamples: boolean;
+    signaturePhrases: string[];
+    avoidedPhrases: string[];
+  }>(),
+  contentPreferences: jsonb("content_preferences").$type<{
+    missionStatementVersion: string;
+    howDescribesImpact: string;
+    budgetNarrativeStyle: string;
+    favoriteSuccessStories: Array<{ storyId: string; timesUsed: number }>;
+  }>(),
+  successPatterns: jsonb("success_patterns").$type<{
+    successByFunderType: Record<string, { applied: number; won: number; winRate: number }>;
+    successfulApproaches: Array<{
+      funderType: string;
+      whatWorked: string;
+      whatDidnt: string;
+    }>;
+    commonEdits: Array<{
+      type: string;
+      pattern: string;
+      frequency: number;
+    }>;
+  }>(),
+  totalApplications: integer("total_applications").default(0),
+  totalEdits: integer("total_edits").default(0),
+  updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const userEdits = pgTable("user_edits", {
+  id: serial("id").primaryKey(),
+  nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
+  applicationId: integer("application_id").references(() => applications.id, { onDelete: "cascade" }),
+  questionId: text("question_id").notNull(),
+  originalText: text("original_text").notNull(),
+  editedText: text("edited_text").notNull(),
+  editType: text("edit_type"),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const applicationOutcomes = pgTable("application_outcomes", {
+  id: serial("id").primaryKey(),
+  applicationId: integer("application_id").references(() => applications.id, { onDelete: "cascade" }).notNull(),
+  grantId: integer("grant_id").references(() => grants.id, { onDelete: "cascade" }).notNull(),
+  nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
+  outcome: text("outcome").notNull(),
+  submittedDate: timestamp("submitted_date"),
+  decisionDate: timestamp("decision_date"),
+  userFeedback: text("user_feedback"),
+  learnedInsights: jsonb("learned_insights").$type<{
+    successfulElements: string[];
+    effectiveApproach: string;
+    tone: string;
+    standoutPhrases: string[];
+    lessons: string;
+  }>(),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const insertWritingProfileSchema = createInsertSchema(writingProfiles).omit({ id: true, createdAt: true });
+export const insertUserEditSchema = createInsertSchema(userEdits).omit({ id: true, createdAt: true });
+export const insertApplicationOutcomeSchema = createInsertSchema(applicationOutcomes).omit({ id: true, createdAt: true });
+
 export const insertNonprofitSchema = createInsertSchema(nonprofits).omit({ id: true, createdAt: true });
 export const insertDocumentSchema = createInsertSchema(documents).omit({ id: true, uploadedAt: true });
 export const insertGrantSchema = createInsertSchema(grants).omit({ id: true, discoveredDate: true });
@@ -214,3 +287,9 @@ export type Notification = typeof notifications.$inferSelect;
 export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 export type AnswerLibraryEntry = typeof answerLibrary.$inferSelect;
 export type InsertAnswerLibraryEntry = z.infer<typeof insertAnswerLibrarySchema>;
+export type WritingProfile = typeof writingProfiles.$inferSelect;
+export type InsertWritingProfile = z.infer<typeof insertWritingProfileSchema>;
+export type UserEdit = typeof userEdits.$inferSelect;
+export type InsertUserEdit = z.infer<typeof insertUserEditSchema>;
+export type ApplicationOutcome = typeof applicationOutcomes.$inferSelect;
+export type InsertApplicationOutcome = z.infer<typeof insertApplicationOutcomeSchema>;

@@ -1,6 +1,7 @@
 import { db } from "./db";
 import {
   nonprofits, grants, documents, applications, grantFeedback, grantSources, notifications, answerLibrary,
+  writingProfiles, userEdits, applicationOutcomes,
   type Nonprofit, type InsertNonprofit,
   type Grant, type InsertGrant,
   type Document, type InsertDocument,
@@ -9,6 +10,9 @@ import {
   type GrantSource, type InsertGrantSource,
   type Notification, type InsertNotification,
   type AnswerLibraryEntry, type InsertAnswerLibraryEntry,
+  type WritingProfile, type InsertWritingProfile,
+  type UserEdit, type InsertUserEdit,
+  type ApplicationOutcome, type InsertApplicationOutcome,
 } from "@shared/schema";
 import { eq, desc, gte, sql, and } from "drizzle-orm";
 
@@ -56,6 +60,18 @@ export interface IStorage {
   createAnswerLibraryEntry(data: InsertAnswerLibraryEntry): Promise<AnswerLibraryEntry>;
   updateAnswerLibraryEntry(id: number, data: Partial<InsertAnswerLibraryEntry>): Promise<AnswerLibraryEntry>;
   deleteAnswerLibraryEntry(id: number): Promise<void>;
+
+  getWritingProfile(nonprofitId?: number): Promise<WritingProfile | undefined>;
+  createWritingProfile(data: InsertWritingProfile): Promise<WritingProfile>;
+  updateWritingProfile(id: number, data: Partial<InsertWritingProfile>): Promise<WritingProfile>;
+
+  createUserEdit(data: InsertUserEdit): Promise<UserEdit>;
+  getUserEdits(applicationId: number): Promise<UserEdit[]>;
+
+  getApplicationOutcomes(nonprofitId?: number): Promise<ApplicationOutcome[]>;
+  getApplicationOutcome(applicationId: number): Promise<ApplicationOutcome | undefined>;
+  createApplicationOutcome(data: InsertApplicationOutcome): Promise<ApplicationOutcome>;
+  updateApplicationOutcome(id: number, data: Partial<InsertApplicationOutcome>): Promise<ApplicationOutcome>;
 
   getDashboardStats(): Promise<{
     newGrantsThisWeek: number;
@@ -252,6 +268,67 @@ export class DatabaseStorage implements IStorage {
 
   async deleteAnswerLibraryEntry(id: number): Promise<void> {
     await db.delete(answerLibrary).where(eq(answerLibrary.id, id));
+  }
+
+  async getWritingProfile(nonprofitId?: number): Promise<WritingProfile | undefined> {
+    if (nonprofitId) {
+      const [result] = await db.select().from(writingProfiles).where(eq(writingProfiles.nonprofitId, nonprofitId));
+      return result;
+    }
+    const [result] = await db.select().from(writingProfiles).limit(1);
+    return result;
+  }
+
+  async createWritingProfile(data: InsertWritingProfile): Promise<WritingProfile> {
+    const [result] = await db.insert(writingProfiles).values(data).returning();
+    return result;
+  }
+
+  async updateWritingProfile(id: number, data: Partial<InsertWritingProfile>): Promise<WritingProfile> {
+    const [result] = await db.update(writingProfiles)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(writingProfiles.id, id))
+      .returning();
+    return result;
+  }
+
+  async createUserEdit(data: InsertUserEdit): Promise<UserEdit> {
+    const [result] = await db.insert(userEdits).values(data).returning();
+    return result;
+  }
+
+  async getUserEdits(applicationId: number): Promise<UserEdit[]> {
+    return db.select().from(userEdits)
+      .where(eq(userEdits.applicationId, applicationId))
+      .orderBy(desc(userEdits.createdAt));
+  }
+
+  async getApplicationOutcomes(nonprofitId?: number): Promise<ApplicationOutcome[]> {
+    if (nonprofitId) {
+      return db.select().from(applicationOutcomes)
+        .where(eq(applicationOutcomes.nonprofitId, nonprofitId))
+        .orderBy(desc(applicationOutcomes.createdAt));
+    }
+    return db.select().from(applicationOutcomes).orderBy(desc(applicationOutcomes.createdAt));
+  }
+
+  async getApplicationOutcome(applicationId: number): Promise<ApplicationOutcome | undefined> {
+    const [result] = await db.select().from(applicationOutcomes)
+      .where(eq(applicationOutcomes.applicationId, applicationId));
+    return result;
+  }
+
+  async createApplicationOutcome(data: InsertApplicationOutcome): Promise<ApplicationOutcome> {
+    const [result] = await db.insert(applicationOutcomes).values(data).returning();
+    return result;
+  }
+
+  async updateApplicationOutcome(id: number, data: Partial<InsertApplicationOutcome>): Promise<ApplicationOutcome> {
+    const [result] = await db.update(applicationOutcomes)
+      .set(data)
+      .where(eq(applicationOutcomes.id, id))
+      .returning();
+    return result;
   }
 
   async getDashboardStats() {

@@ -24,6 +24,30 @@ const anthropic = new Anthropic({
   baseURL: process.env.AI_INTEGRATIONS_ANTHROPIC_BASE_URL,
 });
 
+function classifyEdit(original: string, edited: string): string {
+  const origWords = original.split(/\s+/);
+  const editWords = edited.split(/\s+/);
+  const origLen = origWords.length;
+  const editLen = editWords.length;
+
+  if (editLen < origLen * 0.8) return "shortened";
+  if (editLen > origLen * 1.2) return "expanded";
+
+  const origNumbers = (original.match(/\d+/g) || []).length;
+  const editNumbers = (edited.match(/\d+/g) || []).length;
+  if (editNumbers > origNumbers + 1) return "added_data";
+
+  const origProperNouns = (original.match(/[A-Z][a-z]{2,}/g) || []).length;
+  const editProperNouns = (edited.match(/[A-Z][a-z]{2,}/g) || []).length;
+  if (editProperNouns > origProperNouns + 2) return "added_specificity";
+
+  const origSentences = original.split(/[.!?]+/).length;
+  const editSentences = edited.split(/[.!?]+/).length;
+  if (Math.abs(origSentences - editSentences) > 2) return "restructured";
+
+  return "content_refinement";
+}
+
 async function extractTextFromFile(filePath: string, filename: string): Promise<string> {
   const ext = path.extname(filename).toLowerCase();
   try {
@@ -3534,6 +3558,7 @@ ${sourceSections.join("\n\n")}`
 
       const nonprofit = await storage.getNonprofit();
       const library = await storage.getAnswerLibrary();
+      const writingProfile = await storage.getWritingProfile();
 
       const profileInfo = nonprofit
         ? `Organization: ${nonprofit.name}\nEIN: ${nonprofit.ein || "N/A"}\nMission: ${nonprofit.mission || "N/A"}\nFounded: ${nonprofit.founded || "N/A"}\nAnnual Budget: $${nonprofit.annualBudget || "N/A"}\nGrant-Matching Terms: ${nonprofit.grantMatchingTerms?.join(", ") || "N/A"}\nService Area: ${nonprofit.serviceArea?.join(", ") || "N/A"}`
@@ -3547,12 +3572,34 @@ ${sourceSections.join("\n\n")}`
         ? Object.entries(nonprofit.narrativeBlocks).map(([k, v]) => `${k}: ${(v as string).slice(0, 400)}`).join("\n\n")
         : "";
 
+      const ws = writingProfile?.writingStyle;
+      const sp = writingProfile?.successPatterns;
+      const funderType = grant.funderType || "unknown";
+      const funderStats = sp?.successByFunderType?.[funderType];
+      const relevantApproaches = sp?.successfulApproaches?.filter(a => a.funderType === funderType) || [];
+
+      const writingStyleSection = ws ? `
+USER'S WRITING STYLE PREFERENCES (learned from their editing patterns):
+Tone: ${ws.tone} | Voice: ${ws.voice} | Formality: ${ws.formalityLevel}/10
+${ws.prefersShortSentences ? "- Prefers concise, shorter sentences" : ""}
+${ws.prefersDataHeavy ? "- Prefers data-heavy, evidence-based writing" : ""}
+${ws.prefersStorytelling ? "- Prefers narrative storytelling approach" : ""}
+${ws.prefersSpecificExamples ? "- Prefers specific examples with names, numbers, locations" : ""}
+${ws.signaturePhrases?.length ? `Signature phrases to USE: ${ws.signaturePhrases.join(", ")}` : ""}
+${ws.avoidedPhrases?.length ? `Phrases to AVOID: ${ws.avoidedPhrases.join(", ")}` : ""}` : "";
+
+      const successSection = funderStats ? `
+SUCCESS HISTORY with ${funderType} funders:
+Win rate: ${Math.round(funderStats.winRate * 100)}% (${funderStats.won}/${funderStats.applied})
+${relevantApproaches.length > 0 ? `Successful approaches:\n${relevantApproaches.map(a => `- What worked: ${a.whatWorked}`).join("\n")}` : ""}` : "";
+
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
         max_tokens: 8192,
         messages: [{
           role: "user",
           content: `You are an expert grant writer. Generate a complete, compelling application for this grant. Use the organization's own words and content from their Answer Library whenever possible — do NOT fabricate data or outcomes.
+${writingStyleSection ? `\nIMPORTANT: Match the user's established writing style. The responses should sound like THEY wrote them, not like generic AI text.` : ""}
 
 NONPROFIT PROFILE:
 ${profileInfo}
@@ -3562,6 +3609,8 @@ ${narrativeBlocks || "None available"}
 
 ANSWER LIBRARY (reusable content the organization has already written):
 ${libraryContent}
+${writingStyleSection}
+${successSection}
 
 GRANT DETAILS:
 Title: ${grant.title}
@@ -3660,6 +3709,12 @@ Return ONLY valid JSON (no markdown, no backticks):
         budgetTable: budgetTable,
         status: "drafting",
       });
+
+      if (writingProfile) {
+        await storage.updateWritingProfile(writingProfile.id, {
+          totalApplications: (writingProfile.totalApplications || 0) + 1,
+        });
+      }
 
       res.status(201).json(application);
     } catch (e: any) {
@@ -4322,6 +4377,250 @@ Write ONLY the refined response text. No explanations, no headers, no JSON wrapp
       const wordCount = refinedText.split(/\s+/).length;
 
       res.json({ refinedText, wordCount, action });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Writing Profile
+  app.get("/api/writing-profile", async (_req, res) => {
+    try {
+      let profile = await storage.getWritingProfile();
+      if (!profile) {
+        const nonprofit = await storage.getNonprofit();
+        profile = await storage.createWritingProfile({
+          nonprofitId: nonprofit?.id || null,
+          writingStyle: {
+            tone: "professional",
+            voice: "first_person_plural",
+            formalityLevel: 6,
+            prefersShortSentences: false,
+            prefersDataHeavy: false,
+            prefersStorytelling: false,
+            prefersSpecificExamples: true,
+            signaturePhrases: [],
+            avoidedPhrases: [],
+          },
+          contentPreferences: {
+            missionStatementVersion: "detailed",
+            howDescribesImpact: "balanced",
+            budgetNarrativeStyle: "category_summary",
+            favoriteSuccessStories: [],
+          },
+          successPatterns: {
+            successByFunderType: {},
+            successfulApproaches: [],
+            commonEdits: [],
+          },
+          totalApplications: 0,
+          totalEdits: 0,
+        });
+      }
+      res.json(profile);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/writing-profile/:id", async (req, res) => {
+    try {
+      const profile = await storage.updateWritingProfile(parseInt(req.params.id), req.body);
+      res.json(profile);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Edit Tracking
+  app.post("/api/edits/track", async (req, res) => {
+    try {
+      const { applicationId, questionId, originalText, editedText } = req.body;
+      if (!applicationId || !questionId || !originalText || !editedText) {
+        return res.status(400).json({ message: "applicationId, questionId, originalText, and editedText are required" });
+      }
+      if (originalText === editedText) {
+        return res.json({ tracked: false, message: "No changes detected" });
+      }
+
+      const nonprofit = await storage.getNonprofit();
+
+      const editType = classifyEdit(originalText, editedText);
+
+      const edit = await storage.createUserEdit({
+        nonprofitId: nonprofit?.id || null,
+        applicationId,
+        questionId,
+        originalText,
+        editedText,
+        editType,
+      });
+
+      let profile = await storage.getWritingProfile();
+      if (profile) {
+        const successPatterns = profile.successPatterns || { successByFunderType: {}, successfulApproaches: [], commonEdits: [] };
+        const existingEdit = successPatterns.commonEdits.find(e => e.type === editType);
+        if (existingEdit) {
+          existingEdit.frequency = Math.min(1, existingEdit.frequency + 0.05);
+        } else {
+          successPatterns.commonEdits.push({
+            type: editType,
+            pattern: `User tends to ${editType.replace(/_/g, " ")} AI-generated content`,
+            frequency: 0.5,
+          });
+        }
+
+        const writingStyle = profile.writingStyle || {
+          tone: "professional", voice: "first_person_plural", formalityLevel: 6,
+          prefersShortSentences: false, prefersDataHeavy: false,
+          prefersStorytelling: false, prefersSpecificExamples: true,
+          signaturePhrases: [], avoidedPhrases: [],
+        };
+
+        if (editType === "shortened") writingStyle.prefersShortSentences = true;
+        if (editType === "added_data") writingStyle.prefersDataHeavy = true;
+        if (editType === "added_specificity") writingStyle.prefersSpecificExamples = true;
+
+        await storage.updateWritingProfile(profile.id, {
+          successPatterns,
+          writingStyle,
+          totalEdits: (profile.totalEdits || 0) + 1,
+        });
+      }
+
+      res.json({ tracked: true, editType, editId: edit.id });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Outcome Tracking
+  app.post("/api/applications/:id/outcome", async (req, res) => {
+    try {
+      const appId = parseInt(req.params.id);
+      const { outcome, userFeedback } = req.body;
+      if (!outcome) return res.status(400).json({ message: "outcome is required" });
+
+      const appResult = await storage.getApplication(appId);
+      if (!appResult) return res.status(404).json({ message: "Application not found" });
+
+      const nonprofit = await storage.getNonprofit();
+
+      await storage.updateApplication(appId, {
+        outcome,
+        ...(outcome === "submitted" ? { submittedDate: new Date() } : {}),
+      });
+
+      const existing = await storage.getApplicationOutcome(appId);
+      let outcomeRecord;
+
+      if (existing) {
+        outcomeRecord = await storage.updateApplicationOutcome(existing.id, {
+          outcome,
+          userFeedback: userFeedback || existing.userFeedback,
+          decisionDate: (outcome === "awarded" || outcome === "rejected") ? new Date() : undefined,
+        });
+      } else {
+        outcomeRecord = await storage.createApplicationOutcome({
+          applicationId: appId,
+          grantId: appResult.grantId,
+          nonprofitId: nonprofit?.id || null,
+          outcome,
+          submittedDate: appResult.submittedDate || new Date(),
+          decisionDate: (outcome === "awarded" || outcome === "rejected") ? new Date() : null,
+          userFeedback: userFeedback || null,
+          learnedInsights: null,
+        });
+      }
+
+      if ((outcome === "awarded" || outcome === "rejected") && userFeedback) {
+        try {
+          const grant = appResult.grant;
+          const message = await anthropic.messages.create({
+            model: "claude-sonnet-4-5",
+            max_tokens: 2048,
+            messages: [{
+              role: "user",
+              content: `Analyze this grant application outcome and extract learning insights.
+
+APPLICATION: ${appResult.grant?.title || "Unknown"}
+FUNDER: ${grant?.funder || "Unknown"}
+FUNDER TYPE: ${grant?.funderType || "Unknown"}
+OUTCOME: ${outcome}
+USER FEEDBACK: ${userFeedback}
+
+APPLICATION CONTENT (summary):
+${JSON.stringify(Object.keys(appResult.generatedResponses || {}))}
+
+Return ONLY valid JSON:
+{
+  "successfulElements": ["element1", "element2"],
+  "effectiveApproach": "Brief description of what approach was used",
+  "tone": "Description of the tone used",
+  "standoutPhrases": ["phrase1", "phrase2"],
+  "lessons": "Key takeaway for future applications with this type of funder"
+}`
+            }],
+          });
+
+          const responseText = message.content[0].type === "text" ? message.content[0].text : "";
+          const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const insights = JSON.parse(jsonMatch[0]);
+            await storage.updateApplicationOutcome(outcomeRecord.id, { learnedInsights: insights });
+
+            let profile = await storage.getWritingProfile();
+            if (profile && grant) {
+              const sp = profile.successPatterns || { successByFunderType: {}, successfulApproaches: [], commonEdits: [] };
+              const funderType = grant.funderType || "unknown";
+
+              if (!sp.successByFunderType[funderType]) {
+                sp.successByFunderType[funderType] = { applied: 0, won: 0, winRate: 0 };
+              }
+              sp.successByFunderType[funderType].applied++;
+              if (outcome === "awarded") {
+                sp.successByFunderType[funderType].won++;
+              }
+              sp.successByFunderType[funderType].winRate =
+                sp.successByFunderType[funderType].won / sp.successByFunderType[funderType].applied;
+
+              sp.successfulApproaches.push({
+                funderType,
+                whatWorked: outcome === "awarded" ? insights.lessons : "",
+                whatDidnt: outcome === "rejected" ? insights.lessons : "",
+              });
+
+              await storage.updateWritingProfile(profile.id, { successPatterns: sp });
+            }
+          }
+        } catch (err) {
+          console.error("Failed to extract outcome insights:", err);
+        }
+      }
+
+      res.json(outcomeRecord);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/applications/:id/outcome", async (req, res) => {
+    try {
+      const outcome = await storage.getApplicationOutcome(parseInt(req.params.id));
+      res.json(outcome || null);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/success-insights", async (_req, res) => {
+    try {
+      const profile = await storage.getWritingProfile();
+      const outcomes = await storage.getApplicationOutcomes();
+      res.json({
+        writingProfile: profile || null,
+        outcomes,
+        stats: profile?.successPatterns?.successByFunderType || {},
+      });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }
