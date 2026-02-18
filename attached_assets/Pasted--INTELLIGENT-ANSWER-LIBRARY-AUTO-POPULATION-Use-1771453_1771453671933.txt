@@ -1,0 +1,887 @@
+// ============================================
+// INTELLIGENT ANSWER LIBRARY AUTO-POPULATION
+// Uses uploaded documents + AI to build comprehensive, accurate answer library
+// ============================================
+
+/*
+PROBLEM: Empty Answer Library is intimidating and time-consuming to fill out manually.
+
+SOLUTION: Auto-populate from:
+1. Documents user already uploaded (990s, grant proposals, strategic plans, website content)
+2. Nonprofit's website (scrape and extract)
+3. Guided AI interview (ask smart questions, learn from answers)
+4. Public data (Candid, Guidestar profiles)
+
+RESULT: User gets 80% complete Answer Library in 5 minutes instead of starting from scratch.
+*/
+
+// ============================================
+// PART 1: SMART DOCUMENT EXTRACTION
+// ============================================
+
+async function autoPopulateFromDocuments(nonprofitId, uploadedDocuments) {
+  console.log('🤖 Analyzing uploaded documents to populate Answer Library...');
+  
+  const extractedContent = {
+    organizationInfo: {},
+    programs: [],
+    financials: {},
+    storiesTestimonials: [],
+    leadership: []
+  };
+  
+  // Process each uploaded document
+  for (const doc of uploadedDocuments) {
+    const documentText = await extractTextFromDocument(doc);
+    
+    // Use Claude to extract structured information
+    const extraction = await extractStructuredContent(documentText, doc.type);
+    
+    // Merge into extractedContent
+    mergeExtractedContent(extractedContent, extraction);
+  }
+  
+  // Save to Answer Library
+  await saveToAnswerLibrary(nonprofitId, extractedContent);
+  
+  return extractedContent;
+}
+
+async function extractStructuredContent(documentText, documentType) {
+  const prompt = `Extract grant-relevant information from this nonprofit document.
+
+DOCUMENT TYPE: ${documentType} (e.g., "990 tax form", "strategic plan", "past grant application", "annual report")
+
+DOCUMENT CONTENT:
+${documentText}
+
+YOUR TASK: Extract ALL useful information for grant applications. Be thorough and specific.
+
+Return this EXACT JSON structure:
+{
+  "organization_info": {
+    "mission_statement": "Exact mission statement if found, otherwise null",
+    "founding_year": 2015,
+    "ein": "12-3456789",
+    "geographic_service_area": "Miami-Dade County, Florida",
+    "target_population": "Youth ages 8-18 interested in marine safety",
+    "problem_addressed": "High rate of boating accidents among young recreational boaters",
+    "organizational_history": "Founded in 2015 after...",
+    "unique_approach": "What makes this org different from others doing similar work"
+  },
+  
+  "programs": [
+    {
+      "name": "Jr. CREW Camp",
+      "description": "Immersive youth program combining boating fundamentals...",
+      "target_participants": "Youth ages 12-16",
+      "annual_participants": 150,
+      "program_goals": ["Goal 1", "Goal 2"],
+      "activities": ["Activity 1", "Activity 2"],
+      "outcomes_achieved": "85% of participants demonstrated improved safety knowledge",
+      "timeline": "8-week summer program",
+      "partnerships": ["Local marina", "Coast Guard"],
+      "budget": 25000
+    }
+  ],
+  
+  "financials": {
+    "annual_budget": 850000,
+    "annual_revenue": 900000,
+    "revenue_sources": [
+      { "source": "Individual donations", "amount": 400000, "percentage": 44 },
+      { "source": "Foundation grants", "amount": 300000, "percentage": 33 },
+      { "source": "Government grants", "amount": 150000, "percentage": 17 }
+    ],
+    "expense_categories": [
+      { "category": "Programs", "amount": 600000, "percentage": 71 },
+      { "category": "Administration", "amount": 150000, "percentage": 18 },
+      { "category": "Fundraising", "amount": 100000, "percentage": 11 }
+    ],
+    "reserves": 200000,
+    "fiscal_year_end": "December 31"
+  },
+  
+  "impact_data": {
+    "participants_served_annually": 600,
+    "geographic_reach": "3 counties",
+    "key_metrics": [
+      { "metric": "Youth trained in boating safety", "value": 500, "timeframe": "2024" },
+      { "metric": "Community events hosted", "value": 12, "timeframe": "2024" }
+    ],
+    "success_rates": "90% of participants report increased safety awareness"
+  },
+  
+  "success_stories": [
+    {
+      "story_title": "Brief title",
+      "story_text": "Full story with specific details, names (if appropriate), outcomes",
+      "category": "participant_success|program_impact|community_change",
+      "emotional_tone": "inspirational|educational|transformative"
+    }
+  ],
+  
+  "testimonials": [
+    {
+      "quote": "Exact quote",
+      "attribution": "Parent of participant, Student, Community partner",
+      "context": "After completing Jr. CREW Camp"
+    }
+  ],
+  
+  "leadership": [
+    {
+      "name": "Ana Fernandez",
+      "title": "Executive Director",
+      "bio": "Brief bio with relevant experience",
+      "years_with_org": 8
+    }
+  ],
+  
+  "partnerships": [
+    {
+      "partner_name": "U.S. Coast Guard Auxiliary",
+      "relationship": "Program partner providing training materials and instructors",
+      "duration": "Since 2016"
+    }
+  ],
+  
+  "evaluation_methods": [
+    "Pre/post surveys measuring safety knowledge",
+    "Participant feedback forms",
+    "Follow-up interviews 6 months after program"
+  ],
+  
+  "challenges_overcome": [
+    {
+      "challenge": "Brief description of challenge faced",
+      "solution": "How it was addressed",
+      "outcome": "Result"
+    }
+  ],
+  
+  "sustainability_plan": "How org plans to sustain programs long-term",
+  
+  "diversity_equity_inclusion": "How org addresses DEI in programs and operations",
+  
+  "board_info": {
+    "board_size": 12,
+    "board_diversity": "Description of board composition",
+    "meeting_frequency": "Monthly"
+  }
+}
+
+CRITICAL INSTRUCTIONS:
+- Extract EXACT text when possible (mission statements, quotes, etc.)
+- Include specific numbers, dates, names, locations
+- If information isn't in document, use null - do NOT make up data
+- Be thorough - extract everything that could be useful for grants
+- For programs, extract as much detail as possible
+`;
+
+  const response = await callClaudeAPI({
+    model: 'claude-sonnet-4-20250514',
+    max_tokens: 8000,
+    messages: [{
+      role: 'user',
+      content: prompt
+    }]
+  });
+  
+  const extracted = JSON.parse(response.content[0].text);
+  return extracted;
+}
+
+// ============================================
+// PART 2: WEBSITE SCRAPING FOR MISSING INFO
+// ============================================
+
+async function enrichFromWebsite(nonprofitId, websiteUrl) {
+  console.log(`🌐 Scraping ${websiteUrl} for additional information...`);
+  
+  // Scrape key pages
+  const pages = await scrapeNonprofitWebsite(websiteUrl);
+  
+  // Extract content
+  const websiteContent = {
+    mission: null,
+    programs: [],
+    impact: [],
+    team: [],
+    news: []
+  };
+  
+  for (const page of pages) {
+    const prompt = `Extract nonprofit information from this webpage.
+
+PAGE URL: ${page.url}
+PAGE CONTENT:
+${page.content}
+
+Extract:
+- Mission statement (if present)
+- Program descriptions
+- Impact metrics/outcomes
+- Team bios
+- Success stories
+- Any other grant-relevant information
+
+Return structured JSON (same format as document extraction).`;
+
+    const extraction = await callClaudeAPI(prompt);
+    mergeExtractedContent(websiteContent, extraction);
+  }
+  
+  // Save to Answer Library
+  await saveToAnswerLibrary(nonprofitId, websiteContent);
+  
+  return websiteContent;
+}
+
+async function scrapeNonprofitWebsite(baseUrl) {
+  // Find and scrape key pages
+  const pages = [];
+  
+  const commonPaths = [
+    '/',
+    '/about',
+    '/about-us',
+    '/mission',
+    '/programs',
+    '/impact',
+    '/team',
+    '/our-team',
+    '/leadership',
+    '/stories',
+    '/news',
+    '/annual-report'
+  ];
+  
+  for (const path of commonPaths) {
+    try {
+      const url = new URL(path, baseUrl).href;
+      const content = await fetchPageContent(url);
+      
+      if (content) {
+        pages.push({ url, content });
+      }
+    } catch (error) {
+      // Page doesn't exist, skip
+      continue;
+    }
+  }
+  
+  return pages;
+}
+
+// ============================================
+// PART 3: GUIDED AI INTERVIEW FOR GAPS
+// ============================================
+
+async function conductGuidedInterview(nonprofitId, currentLibrary) {
+  console.log('💬 Starting guided interview to fill gaps...');
+  
+  // Identify what's missing
+  const gaps = identifyGaps(currentLibrary);
+  
+  if (gaps.length === 0) {
+    console.log('✅ Answer Library is complete!');
+    return;
+  }
+  
+  // Generate smart questions to fill gaps
+  const questions = await generateSmartQuestions(gaps, currentLibrary);
+  
+  return {
+    gaps,
+    questions,
+    totalQuestions: questions.length,
+    estimatedTime: questions.length * 2 // 2 minutes per question
+  };
+}
+
+function identifyGaps(library) {
+  const gaps = [];
+  
+  // Check Organization Info
+  if (!library.organizationInfo?.mission_statement) {
+    gaps.push({
+      category: 'organization_info',
+      field: 'mission_statement',
+      priority: 'critical',
+      question: 'mission'
+    });
+  }
+  
+  if (!library.organizationInfo?.problem_addressed) {
+    gaps.push({
+      category: 'organization_info',
+      field: 'problem_addressed',
+      priority: 'high',
+      question: 'problem'
+    });
+  }
+  
+  // Check Programs
+  if (!library.programs || library.programs.length === 0) {
+    gaps.push({
+      category: 'programs',
+      field: 'all',
+      priority: 'critical',
+      question: 'programs_overview'
+    });
+  } else {
+    // Check if programs have enough detail
+    library.programs.forEach((program, idx) => {
+      if (!program.outcomes_achieved) {
+        gaps.push({
+          category: 'programs',
+          field: 'outcomes',
+          priority: 'high',
+          question: 'program_outcomes',
+          programId: idx
+        });
+      }
+      if (!program.evaluation_methods) {
+        gaps.push({
+          category: 'programs',
+          field: 'evaluation',
+          priority: 'medium',
+          question: 'program_evaluation',
+          programId: idx
+        });
+      }
+    });
+  }
+  
+  // Check Success Stories
+  if (!library.storiesTestimonials || library.storiesTestimonials.length < 3) {
+    gaps.push({
+      category: 'stories',
+      field: 'success_stories',
+      priority: 'high',
+      question: 'success_stories'
+    });
+  }
+  
+  // Check Financials
+  if (!library.financials?.annual_budget) {
+    gaps.push({
+      category: 'financials',
+      field: 'budget',
+      priority: 'high',
+      question: 'budget'
+    });
+  }
+  
+  // Check Leadership
+  if (!library.leadership || library.leadership.length === 0) {
+    gaps.push({
+      category: 'leadership',
+      field: 'team',
+      priority: 'medium',
+      question: 'leadership'
+    });
+  }
+  
+  // Sort by priority
+  const priorityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
+  gaps.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+  
+  return gaps;
+}
+
+async function generateSmartQuestions(gaps, currentLibrary) {
+  // Generate context-aware questions
+  const questions = [];
+  
+  for (const gap of gaps) {
+    const question = await generateQuestionForGap(gap, currentLibrary);
+    questions.push(question);
+  }
+  
+  return questions;
+}
+
+async function generateQuestionForGap(gap, currentLibrary) {
+  const prompt = `Generate a conversational question to gather this missing information.
+
+MISSING INFORMATION:
+Category: ${gap.category}
+Field: ${gap.field}
+
+CONTEXT (what we already know):
+${JSON.stringify(currentLibrary)}
+
+YOUR TASK:
+Generate a clear, conversational question that:
+1. Explains WHY we need this info (for grant applications)
+2. Provides examples if helpful
+3. Suggests a good answer length
+4. Makes it easy for user to respond
+
+Return JSON:
+{
+  "question": "The main question text",
+  "explanation": "Why grants need this (1 sentence)",
+  "example_answer": "Brief example of good answer",
+  "suggested_length": "1-2 sentences|1 paragraph|2-3 paragraphs",
+  "helpful_tips": ["Tip 1", "Tip 2"]
+}`;
+
+  const response = await callClaudeAPI(prompt);
+  return {
+    ...gap,
+    ...JSON.parse(response.content[0].text)
+  };
+}
+
+// ============================================
+// PART 4: SMART ANSWER GENERATION
+// ============================================
+
+async function generateAnswerVariants(nonprofitId, questionId, userInput) {
+  // User provides brief input, AI expands into 3 variants
+  
+  const library = await getAnswerLibrary(nonprofitId);
+  
+  const prompt = `Generate 3 answer variants for this grant question based on user input.
+
+QUESTION: ${questionId}
+
+USER INPUT:
+${userInput}
+
+ORGANIZATION CONTEXT:
+${JSON.stringify(library)}
+
+Generate 3 variants:
+1. SHORT (1-2 sentences, ~50 words) - For tight word limits
+2. MEDIUM (1 paragraph, ~150 words) - Standard length
+3. LONG (2-3 paragraphs, ~300-400 words) - Detailed version
+
+Each should:
+- Incorporate specific details from org context
+- Be factually accurate
+- Sound professional but authentic
+- Include concrete examples/data when possible
+
+Return JSON:
+{
+  "short": "Text...",
+  "medium": "Text...",
+  "long": "Text...",
+  "key_points_included": ["Point 1", "Point 2"],
+  "suggested_additions": ["Could add: specific data", "Could add: example story"]
+}`;
+
+  const response = await callClaudeAPI(prompt);
+  return JSON.parse(response.content[0].text);
+}
+
+// ============================================
+// PART 5: UI FLOW FOR AUTO-POPULATION
+// ============================================
+
+function AnswerLibraryOnboarding({ nonprofitId }) {
+  const [stage, setStage] = useState('welcome');
+  const [documentsUploaded, setDocumentsUploaded] = useState([]);
+  const [extractedContent, setExtractedContent] = useState(null);
+  const [gaps, setGaps] = useState([]);
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  
+  const stages = {
+    
+    // STAGE 1: Welcome
+    welcome: (
+      <WelcomeScreen>
+        <h1>Let's Build Your Answer Library</h1>
+        <p>This will take about 10-15 minutes. We'll help you create reusable content for all your grant applications.</p>
+        
+        <InfoCard>
+          <h3>What we'll do:</h3>
+          <ol>
+            <li>Extract information from documents you've already created</li>
+            <li>Pull public info from your website</li>
+            <li>Ask you a few quick questions to fill gaps</li>
+          </ol>
+          <p>Result: 80-90% complete Answer Library, ready to use!</p>
+        </InfoCard>
+        
+        <Button onClick={() => setStage('upload_documents')}>
+          Let's Get Started
+        </Button>
+      </WelcomeScreen>
+    ),
+    
+    // STAGE 2: Document Upload
+    upload_documents: (
+      <UploadScreen>
+        <h2>Upload Any Existing Documents</h2>
+        <p>We'll automatically extract relevant information from these:</p>
+        
+        <FileUploader
+          acceptedTypes={['.pdf', '.docx', '.doc', '.xlsx']}
+          multiple={true}
+          onUpload={(files) => setDocumentsUploaded(files)}
+        />
+        
+        <SuggestedDocuments>
+          <h4>Helpful documents (if you have them):</h4>
+          <ul>
+            <li>✓ IRS Form 990</li>
+            <li>✓ Previous grant applications</li>
+            <li>✓ Strategic plan or annual report</li>
+            <li>✓ Program descriptions</li>
+            <li>✓ Budget documents</li>
+            <li>✓ Impact reports</li>
+          </ul>
+        </SuggestedDocuments>
+        
+        <Actions>
+          <Button variant="secondary" onClick={() => setStage('website')}>
+            Skip - I don't have documents
+          </Button>
+          <Button 
+            onClick={async () => {
+              setStage('processing');
+              const extracted = await autoPopulateFromDocuments(nonprofitId, documentsUploaded);
+              setExtractedContent(extracted);
+              setStage('review_extracted');
+            }}
+            disabled={documentsUploaded.length === 0}
+          >
+            Continue ({documentsUploaded.length} documents)
+          </Button>
+        </Actions>
+      </UploadScreen>
+    ),
+    
+    // STAGE 3: Processing
+    processing: (
+      <ProcessingScreen>
+        <Spinner size="large" />
+        <h2>Analyzing your documents...</h2>
+        <p>This may take 1-2 minutes</p>
+        
+        <ProgressSteps>
+          <Step complete>📄 Reading documents</Step>
+          <Step active>🤖 Extracting information</Step>
+          <Step>✅ Building your library</Step>
+        </ProgressSteps>
+      </ProcessingScreen>
+    ),
+    
+    // STAGE 4: Review Extracted Content
+    review_extracted: (
+      <ReviewScreen>
+        <h2>Review What We Found</h2>
+        <p>We extracted this information from your documents. Looks good?</p>
+        
+        <ExtractedContent>
+          {extractedContent?.organizationInfo && (
+            <Section>
+              <h3>Organization Info ✓</h3>
+              <Preview>
+                <strong>Mission:</strong> {extractedContent.organizationInfo.mission_statement}
+              </Preview>
+              <EditLink onClick={() => editSection('org_info')}>Edit</EditLink>
+            </Section>
+          )}
+          
+          {extractedContent?.programs?.length > 0 && (
+            <Section>
+              <h3>Programs ({extractedContent.programs.length}) ✓</h3>
+              {extractedContent.programs.map(p => (
+                <ProgramCard key={p.name}>
+                  <strong>{p.name}</strong>
+                  <p>{p.description}</p>
+                </ProgramCard>
+              ))}
+              <EditLink onClick={() => editSection('programs')}>Edit</EditLink>
+            </Section>
+          )}
+          
+          {extractedContent?.financials && (
+            <Section>
+              <h3>Financial Info ✓</h3>
+              <Preview>
+                Annual Budget: ${extractedContent.financials.annual_budget?.toLocaleString()}
+              </Preview>
+              <EditLink onClick={() => editSection('financials')}>Edit</EditLink>
+            </Section>
+          )}
+        </ExtractedContent>
+        
+        <Button onClick={async () => {
+          const gapsFound = identifyGaps(extractedContent);
+          setGaps(gapsFound);
+          setStage('website');
+        }}>
+          Looks Good - Continue
+        </Button>
+      </ReviewScreen>
+    ),
+    
+    // STAGE 5: Website Scraping
+    website: (
+      <WebsiteScreen>
+        <h2>Got a Website?</h2>
+        <p>We can pull additional info from your site to fill gaps.</p>
+        
+        <Input
+          type="url"
+          placeholder="https://yournonprofit.org"
+          value={websiteUrl}
+          onChange={(e) => setWebsiteUrl(e.target.value)}
+        />
+        
+        <Actions>
+          <Button variant="secondary" onClick={() => setStage('fill_gaps')}>
+            Skip
+          </Button>
+          <Button onClick={async () => {
+            setStage('processing_website');
+            const websiteContent = await enrichFromWebsite(nonprofitId, websiteUrl);
+            mergeExtractedContent(extractedContent, websiteContent);
+            setStage('fill_gaps');
+          }}>
+            Scan Website
+          </Button>
+        </Actions>
+      </WebsiteScreen>
+    ),
+    
+    // STAGE 6: Fill Remaining Gaps
+    fill_gaps: (
+      <FillGapsScreen>
+        <ProgressBar current={currentQuestionIndex} total={gaps.length} />
+        
+        <h2>Just a Few More Questions</h2>
+        <p>Question {currentQuestionIndex + 1} of {gaps.length}</p>
+        
+        {gaps[currentQuestionIndex] && (
+          <QuestionCard>
+            <QuestionText>
+              {gaps[currentQuestionIndex].question}
+            </QuestionText>
+            
+            <Explanation>
+              {gaps[currentQuestionIndex].explanation}
+            </Explanation>
+            
+            {gaps[currentQuestionIndex].example_answer && (
+              <Example>
+                <strong>Example:</strong> {gaps[currentQuestionIndex].example_answer}
+              </Example>
+            )}
+            
+            <TextArea
+              placeholder="Your answer..."
+              rows={6}
+              value={answers[currentQuestionIndex]}
+              onChange={(e) => updateAnswer(currentQuestionIndex, e.target.value)}
+            />
+            
+            <SuggestedLength>
+              Suggested length: {gaps[currentQuestionIndex].suggested_length}
+            </SuggestedLength>
+            
+            <Actions>
+              {currentQuestionIndex > 0 && (
+                <Button variant="secondary" onClick={() => setCurrentQuestionIndex(currentQuestionIndex - 1)}>
+                  ← Back
+                </Button>
+              )}
+              <Button onClick={() => {
+                if (currentQuestionIndex < gaps.length - 1) {
+                  setCurrentQuestionIndex(currentQuestionIndex + 1);
+                } else {
+                  setStage('generate_variants');
+                }
+              }}>
+                {currentQuestionIndex < gaps.length - 1 ? 'Next →' : 'Finish'}
+              </Button>
+            </Actions>
+          </QuestionCard>
+        )}
+      </FillGapsScreen>
+    ),
+    
+    // STAGE 7: Generate Answer Variants
+    generate_variants: (
+      <GeneratingScreen>
+        <Spinner />
+        <h2>Generating Answer Variants</h2>
+        <p>Creating short, medium, and long versions of each answer...</p>
+      </GeneratingScreen>
+    ),
+    
+    // STAGE 8: Complete!
+    complete: (
+      <CompleteScreen>
+        <SuccessIcon>🎉</SuccessIcon>
+        <h1>Answer Library Complete!</h1>
+        
+        <Stats>
+          <Stat>
+            <Number>{extractedContent?.organizationInfo ? '✓' : '0'}</Number>
+            <Label>Organization Info</Label>
+          </Stat>
+          <Stat>
+            <Number>{extractedContent?.programs?.length || 0}</Number>
+            <Label>Programs</Label>
+          </Stat>
+          <Stat>
+            <Number>{extractedContent?.storiesTestimonials?.length || 0}</Number>
+            <Label>Success Stories</Label>
+          </Stat>
+        </Stats>
+        
+        <InfoCard>
+          <h3>What's Next?</h3>
+          <p>Your Answer Library is ready! When you generate grant applications, we'll automatically customize these answers for each funder.</p>
+        </InfoCard>
+        
+        <Actions>
+          <Button onClick={() => navigate('/answer-library')}>
+            View Answer Library
+          </Button>
+          <Button variant="primary" onClick={() => navigate('/grants')}>
+            Start Finding Grants →
+          </Button>
+        </Actions>
+      </CompleteScreen>
+    )
+  };
+  
+  return <OnboardingContainer>{stages[stage]}</OnboardingContainer>;
+}
+
+// ============================================
+// PART 6: SMART SAVE & VALIDATION
+// ============================================
+
+async function saveAnswerLibraryEntry(nonprofitId, entry) {
+  // Validate entry before saving
+  const validation = await validateEntry(entry);
+  
+  if (!validation.valid) {
+    return {
+      success: false,
+      errors: validation.errors
+    };
+  }
+  
+  // Auto-generate variants if user only provided one
+  if (entry.medium_answer && !entry.short_answer && !entry.long_answer) {
+    const variants = await generateAnswerVariants(
+      nonprofitId,
+      entry.question,
+      entry.medium_answer
+    );
+    
+    entry.short_answer = variants.short;
+    entry.long_answer = variants.long;
+  }
+  
+  // Save to database
+  await db.run(`
+    INSERT INTO answer_library (
+      nonprofit_id, category, question,
+      short_answer, medium_answer, long_answer,
+      tags, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    nonprofitId,
+    entry.category,
+    entry.question,
+    entry.short_answer,
+    entry.medium_answer,
+    entry.long_answer,
+    JSON.stringify(entry.tags),
+    new Date().toISOString(),
+    new Date().toISOString()
+  ]);
+  
+  return { success: true };
+}
+
+async function validateEntry(entry) {
+  // Check for common issues
+  const errors = [];
+  
+  if (!entry.medium_answer || entry.medium_answer.trim().length < 10) {
+    errors.push('Answer is too short. Provide at least 1-2 sentences.');
+  }
+  
+  if (entry.medium_answer && entry.medium_answer.length > 2000) {
+    errors.push('Answer is too long for medium length. Consider moving detail to long answer.');
+  }
+  
+  // Check for vague language
+  const vagueTerms = ['various', 'numerous', 'several', 'many'];
+  const hasVague = vagueTerms.some(term => 
+    entry.medium_answer?.toLowerCase().includes(term)
+  );
+  
+  if (hasVague) {
+    errors.push('Consider replacing vague terms (various, numerous, etc.) with specific numbers or examples.');
+  }
+  
+  return {
+    valid: errors.length === 0,
+    errors
+  };
+}
+
+// ============================================
+// USAGE & API ROUTES
+// ============================================
+
+// Auto-populate on first login
+app.post('/api/answer-library/auto-populate', async (req, res) => {
+  const { nonprofitId, documents, websiteUrl } = req.body;
+  
+  try {
+    // Extract from documents
+    const extractedContent = await autoPopulateFromDocuments(nonprofitId, documents);
+    
+    // Enrich from website if provided
+    if (websiteUrl) {
+      const websiteContent = await enrichFromWebsite(nonprofitId, websiteUrl);
+      mergeExtractedContent(extractedContent, websiteContent);
+    }
+    
+    // Identify remaining gaps
+    const gaps = identifyGaps(extractedContent);
+    
+    res.json({
+      success: true,
+      extractedContent,
+      gaps,
+      completionPercentage: calculateCompletion(extractedContent)
+    });
+    
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Save entry with auto-variant generation
+app.post('/api/answer-library/entry', async (req, res) => {
+  const { nonprofitId, entry } = req.body;
+  
+  const result = await saveAnswerLibraryEntry(nonprofitId, entry);
+  
+  res.json(result);
+});
+
+KEY FEATURES:
+
+📄 Document Extraction - Analyzes 990s, past grants, reports to extract structured data
+🌐 Website Scraping - Pulls info from nonprofit's website automatically
+💬 Smart Interview - AI asks targeted questions to fill specific gaps
+✨ Auto-Variant Generation - User writes one answer, AI creates short/medium/long versions
+✅ Validation - Checks for vague language, missing specifics, appropriate length
+🎯 Gap Analysis - Identifies exactly what's missing and prioritizes it

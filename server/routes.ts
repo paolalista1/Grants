@@ -2293,6 +2293,88 @@ Return ONLY a JSON array (or empty []).`
   return allGrants;
 }
 
+type LibraryGap = {
+  category: string;
+  field: string;
+  priority: "critical" | "high" | "medium" | "low";
+  question: string;
+  explanation: string;
+};
+
+function identifyLibraryGaps(entries: Array<{ category: string; question: string; answerShort?: string | null; answerMedium?: string | null; answerLong?: string | null }>): LibraryGap[] {
+  const gaps: LibraryGap[] = [];
+  const cats = entries.reduce((acc, e) => {
+    acc[e.category] = (acc[e.category] || 0) + 1;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const questionTexts = entries.map(e => e.question.toLowerCase()).join(" ");
+
+  if (!cats["Organization Info"] || cats["Organization Info"] === 0) {
+    gaps.push({ category: "Organization Info", field: "mission", priority: "critical", question: "Describe your organization's mission and history", explanation: "Nearly every grant application asks about your mission." });
+  } else {
+    if (!questionTexts.includes("mission")) gaps.push({ category: "Organization Info", field: "mission", priority: "critical", question: "What is your organization's mission statement?", explanation: "Required in virtually all grant applications." });
+    if (!questionTexts.includes("partner")) gaps.push({ category: "Organization Info", field: "partnerships", priority: "medium", question: "Describe your key partnerships and collaborations", explanation: "Funders want to see you collaborate with other organizations." });
+    if (!questionTexts.includes("governance") && !questionTexts.includes("board")) gaps.push({ category: "Organization Info", field: "governance", priority: "medium", question: "Describe your board and governance structure", explanation: "Shows organizational capacity and oversight." });
+  }
+
+  if (!cats["Programs & Impact"] || cats["Programs & Impact"] < 2) {
+    gaps.push({ category: "Programs & Impact", field: "programs", priority: "critical", question: "Describe your programs and services", explanation: "Funders need to understand what you do." });
+  }
+  if (!questionTexts.includes("evaluat") && !questionTexts.includes("measur")) {
+    gaps.push({ category: "Programs & Impact", field: "evaluation", priority: "high", question: "How do you evaluate and measure program outcomes?", explanation: "Funders want to know how you track success." });
+  }
+  if (!questionTexts.includes("need") && !questionTexts.includes("problem")) {
+    gaps.push({ category: "Programs & Impact", field: "needs", priority: "high", question: "What community need or problem does your organization address?", explanation: "The needs statement is critical for justifying grant funding." });
+  }
+  if (!questionTexts.includes("sustainab")) {
+    gaps.push({ category: "Programs & Impact", field: "sustainability", priority: "medium", question: "What is your sustainability plan?", explanation: "Funders want to know programs will continue beyond the grant period." });
+  }
+
+  if (!cats["Financials"] || cats["Financials"] === 0) {
+    gaps.push({ category: "Financials", field: "budget", priority: "high", question: "Describe your organization's financial health and budget", explanation: "Financial stability shows you can manage grant funds responsibly." });
+  }
+  if (!questionTexts.includes("funding source") && !questionTexts.includes("revenue")) {
+    gaps.push({ category: "Financials", field: "diversification", priority: "medium", question: "Describe your funding sources and revenue diversification", explanation: "Shows you're not over-reliant on a single funder." });
+  }
+
+  if (!cats["Stories & Testimonials"] || cats["Stories & Testimonials"] === 0) {
+    gaps.push({ category: "Stories & Testimonials", field: "stories", priority: "high", question: "Share a success story that illustrates your impact", explanation: "Compelling stories make applications stand out." });
+  }
+
+  if (!questionTexts.includes("divers") && !questionTexts.includes("equity") && !questionTexts.includes("inclusion")) {
+    gaps.push({ category: "Organization Info", field: "dei", priority: "medium", question: "How does your organization address diversity, equity, and inclusion?", explanation: "Many funders require a DEI statement." });
+  }
+
+  const priorityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
+  gaps.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+  return gaps;
+}
+
+function calculateLibraryCompletion(entries: Array<{ category: string; answerShort?: string | null; answerMedium?: string | null; answerLong?: string | null }>): number {
+  const targetCounts: Record<string, number> = {
+    "Organization Info": 4,
+    "Programs & Impact": 5,
+    "Financials": 2,
+    "Stories & Testimonials": 2,
+  };
+
+  let totalTarget = 0;
+  let totalFilled = 0;
+
+  for (const [cat, target] of Object.entries(targetCounts)) {
+    totalTarget += target;
+    const catEntries = entries.filter(e => e.category === cat);
+    const filledCount = Math.min(catEntries.length, target);
+    totalFilled += filledCount;
+  }
+
+  const variantBonus = entries.filter(e => e.answerShort && e.answerMedium && e.answerLong).length;
+  const bonusPercentage = Math.min(variantBonus * 2, 15);
+
+  return Math.min(Math.round((totalFilled / totalTarget) * 85 + bonusPercentage), 100);
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -4314,6 +4396,207 @@ Return ONLY valid JSON:
 
       res.json({ message: `Seeded ${created} answer library entries from profile`, count: created });
     } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/answer-library/auto-populate", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) return res.status(404).json({ message: "Set up your profile first" });
+
+      const docs = await storage.getDocuments();
+      if (docs.length === 0 && !nonprofit.mission) {
+        return res.status(400).json({ message: "Upload documents or set up your profile first" });
+      }
+
+      const existingEntries = await storage.getAnswerLibrary();
+
+      const documentTexts = docs
+        .filter(d => d.extractedText && d.extractedText.trim().length > 50)
+        .map(d => `[${d.docType || d.filename}]:\n${d.extractedText!.slice(0, 4000)}`)
+        .join("\n\n---\n\n");
+
+      const profileContext = [
+        nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
+        nonprofit.narrativeBlocks ? Object.entries(nonprofit.narrativeBlocks).map(([k, v]) => `${k}: ${(v as string).slice(0, 500)}`).join("\n") : "",
+        nonprofit.programs?.length ? `Programs: ${nonprofit.programs.map(p => `${p.name}: ${p.description}`).join("\n")}` : "",
+        nonprofit.outcomes?.length ? `Outcomes: ${nonprofit.outcomes.map(o => `${o.metric}: ${o.value}`).join(", ")}` : "",
+        nonprofit.serviceArea?.length ? `Service Area: ${nonprofit.serviceArea.join(", ")}` : "",
+        nonprofit.annualBudget ? `Annual Budget: $${nonprofit.annualBudget}` : "",
+        nonprofit.personnel?.length ? `Team: ${nonprofit.personnel.map(p => `${p.name} - ${p.title}`).join(", ")}` : "",
+        nonprofit.founded ? `Founded: ${nonprofit.founded}` : "",
+      ].filter(Boolean).join("\n");
+
+      const websiteContext = nonprofit.websiteData
+        ? `Website Content:\n${(nonprofit.websiteData as any).pages?.map((p: any) => `${p.path}: ${p.snippet?.slice(0, 300)}`).join("\n") || ""}`
+        : "";
+
+      const existingQuestions = existingEntries.map(e => e.question).join(", ");
+
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 8192,
+        messages: [{
+          role: "user",
+          content: `You are an expert nonprofit grant writer. Analyze the following organization data and create a comprehensive Answer Library of reusable content blocks for grant applications.
+
+ORGANIZATION PROFILE:
+${profileContext}
+
+${websiteContext}
+
+UPLOADED DOCUMENTS:
+${documentTexts || "No documents uploaded yet."}
+
+EXISTING ANSWER LIBRARY QUESTIONS (DO NOT duplicate these):
+${existingQuestions || "None yet."}
+
+YOUR TASK: Generate 15-25 comprehensive answer library entries across these categories:
+- "Organization Info" (mission, history, governance, partnerships, service area, unique approach)
+- "Programs & Impact" (program descriptions, outcomes, evaluation methods, target population, success stories)
+- "Financials" (budget, funding sources, sustainability, fiscal management)
+- "Stories & Testimonials" (impact stories, participant quotes, community impact examples)
+
+CRITICAL RULES:
+1. Extract EXACT text from documents when possible — do NOT paraphrase mission statements or quotes
+2. Include specific numbers, dates, names, locations from the source material
+3. If information isn't available, skip that entry — do NOT fabricate data
+4. Create short (1-2 sentences), medium (1 paragraph), and long (2-3 paragraphs) variants when possible
+5. Make entries comprehensive enough to be directly usable in grant applications
+6. Include entries that cover common grant questions: needs statement, organizational capacity, evaluation plan, sustainability, DEI, etc.
+
+Return ONLY valid JSON array (no markdown):
+[
+  {
+    "category": "Organization Info",
+    "question": "Describe your organization's mission and history",
+    "answerShort": "Brief 1-2 sentence answer",
+    "answerMedium": "Standard 1 paragraph answer with specifics",
+    "answerLong": "Detailed 2-3 paragraph answer with full context",
+    "tags": ["mission", "history"]
+  }
+]`
+        }]
+      });
+
+      const text = (message.content[0] as any).text;
+      let entries: Array<{ category: string; question: string; answerShort?: string; answerMedium?: string; answerLong?: string; tags?: string[] }>;
+      try {
+        const cleaned = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").trim();
+        entries = JSON.parse(cleaned);
+      } catch {
+        return res.status(500).json({ message: "AI returned invalid format. Please try again." });
+      }
+
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return res.status(500).json({ message: "No entries generated. Please try again." });
+      }
+
+      const validCategories = ["Organization Info", "Programs & Impact", "Financials", "Stories & Testimonials"];
+      let created = 0;
+      for (const entry of entries) {
+        if (!entry.question || !entry.category) continue;
+        if (!validCategories.includes(entry.category)) entry.category = "Organization Info";
+
+        const isDuplicate = existingEntries.some(e =>
+          e.question.toLowerCase().trim() === entry.question.toLowerCase().trim()
+        );
+        if (isDuplicate) continue;
+
+        await storage.createAnswerLibraryEntry({
+          nonprofitId: nonprofit.id,
+          category: entry.category,
+          question: entry.question,
+          answerShort: entry.answerShort || null,
+          answerMedium: entry.answerMedium || null,
+          answerLong: entry.answerLong || null,
+          tags: entry.tags || null,
+          sortOrder: created,
+        });
+        created++;
+      }
+
+      const gaps = identifyLibraryGaps(await storage.getAnswerLibrary());
+
+      res.json({
+        message: `Created ${created} answer library entries from your documents and profile`,
+        count: created,
+        totalEntries: existingEntries.length + created,
+        gaps,
+        completionPercentage: calculateLibraryCompletion(await storage.getAnswerLibrary()),
+      });
+    } catch (e: any) {
+      console.error("Auto-populate error:", e);
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.get("/api/answer-library/gaps", async (_req, res) => {
+    try {
+      const entries = await storage.getAnswerLibrary();
+      const gaps = identifyLibraryGaps(entries);
+      const completion = calculateLibraryCompletion(entries);
+      res.json({ gaps, completionPercentage: completion, totalEntries: entries.length });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/answer-library/generate-variants", async (req, res) => {
+    try {
+      const { question, answer, category } = req.body;
+      if (!answer || !question) return res.status(400).json({ message: "Question and answer required" });
+
+      const nonprofit = await storage.getNonprofit();
+      const profileContext = nonprofit
+        ? `Organization: ${nonprofit.name}, Mission: ${nonprofit.mission || "N/A"}`
+        : "";
+
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 4096,
+        messages: [{
+          role: "user",
+          content: `Generate 3 answer variants for this grant application question based on the user's input.
+
+QUESTION: ${question}
+CATEGORY: ${category || "General"}
+
+USER'S INPUT:
+${answer}
+
+ORGANIZATION CONTEXT:
+${profileContext}
+
+Generate 3 variants:
+1. SHORT (1-2 sentences, ~50 words) - For tight word limits
+2. MEDIUM (1 paragraph, ~150 words) - Standard length
+3. LONG (2-3 paragraphs, ~300-400 words) - Detailed version
+
+Each should:
+- Incorporate specific details from the provided input
+- Be factually accurate — do NOT add made-up numbers or data
+- Sound professional but authentic
+- Include concrete examples/data when present in the input
+
+Return ONLY valid JSON (no markdown):
+{
+  "short": "Short variant text",
+  "medium": "Medium variant text",
+  "long": "Long variant text",
+  "suggestedTags": ["tag1", "tag2"]
+}`
+        }]
+      });
+
+      const text = (message.content[0] as any).text;
+      const cleaned = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").trim();
+      const variants = JSON.parse(cleaned);
+
+      res.json(variants);
+    } catch (e: any) {
+      console.error("Generate variants error:", e);
       res.status(500).json({ message: e.message });
     }
   });
