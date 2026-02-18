@@ -37,7 +37,7 @@ server/
   seed.ts               - Sample seed data
 
 shared/
-  schema.ts             - Drizzle schema: nonprofits, grants, documents, applications, notifications
+  schema.ts             - Drizzle schema: nonprofits, grants, documents, applications, notifications, answer_library
 ```
 
 ## API Endpoints
@@ -64,6 +64,11 @@ shared/
 - `PATCH /api/applications/:id` - Update application
 - `POST /api/applications/generate` - AI application generation
 - `GET /api/applications/:id/download` - Download as text
+- `GET/POST /api/answer-library` - List/create answer library entries
+- `PATCH /api/answer-library/:id` - Update answer library entry
+- `DELETE /api/answer-library/:id` - Delete answer library entry
+- `POST /api/answer-library/seed-from-profile` - Auto-populate library from profile data
+- `POST /api/applications/:id/refine` - AI quick action refinement on individual responses
 - `GET /api/dashboard/stats` - Dashboard statistics
 - `GET /api/grants/discover-stream` - SSE streaming endpoint for real-time grant discovery
 - `GET /api/notifications` - List notifications with unread count

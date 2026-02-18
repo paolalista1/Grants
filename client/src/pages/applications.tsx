@@ -1,9 +1,9 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -21,12 +21,31 @@ import {
   XCircle,
   DollarSign,
   Pencil,
+  Sparkles,
+  Scissors,
+  Plus,
+  Target,
+  RefreshCw,
+  Zap,
+  Lightbulb,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
 } from "lucide-react";
 import { useState } from "react";
 import { formatCurrency } from "@/lib/constants";
 import type { Application, Grant } from "@shared/schema";
 
 type AppWithGrant = Application & { grant?: Grant };
+
+type ResponseMeta = {
+  wordCount: number;
+  wordLimit?: number;
+  confidence: string;
+  customizations: string[];
+  suggestions: string[];
+  sourceLibraryIds: number[];
+};
 
 const statusConfig: Record<string, { label: string; icon: React.ElementType; color: string }> = {
   drafting: { label: "Drafting", icon: Pencil, color: "text-amber-600 dark:text-amber-400" },
@@ -39,6 +58,7 @@ const statusConfig: Record<string, { label: string; icon: React.ElementType; col
 function AppCard({ app, onClick }: { app: AppWithGrant; onClick: () => void }) {
   const config = statusConfig[app.status || "drafting"] || statusConfig.drafting;
   const Icon = config.icon;
+  const responseCount = app.generatedResponses ? Object.keys(app.generatedResponses).length : 0;
 
   return (
     <Card className="hover-elevate cursor-pointer" onClick={onClick} data-testid={`card-app-${app.id}`}>
@@ -65,12 +85,187 @@ function AppCard({ app, onClick }: { app: AppWithGrant; onClick: () => void }) {
             </div>
           )}
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
+            <FileText className="w-3 h-3" />
+            {responseCount} response{responseCount !== 1 ? "s" : ""}
+          </div>
+          <div className="flex items-center gap-1 text-xs text-muted-foreground">
             <Clock className="w-3 h-3" />
             {new Date(app.createdAt).toLocaleDateString()}
           </div>
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+function ResponseEditor({
+  appId,
+  question,
+  answer,
+  meta,
+  onUpdate,
+}: {
+  appId: number;
+  question: string;
+  answer: string;
+  meta?: ResponseMeta;
+  onUpdate: (text: string) => void;
+}) {
+  const { toast } = useToast();
+  const [expanded, setExpanded] = useState(true);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [refining, setRefining] = useState<string | null>(null);
+
+  const wordCount = answer.split(/\s+/).filter(Boolean).length;
+
+  const refineMutation = useMutation({
+    mutationFn: async (action: string) => {
+      setRefining(action);
+      const res = await apiRequest("POST", `/api/applications/${appId}/refine`, {
+        question,
+        action,
+        currentText: answer,
+      });
+      return res.json();
+    },
+    onSuccess: (data: { refinedText: string; wordCount: number; action: string }) => {
+      onUpdate(data.refinedText);
+      toast({ title: "Response refined", description: `${data.action.replace("_", " ")} applied successfully` });
+      setRefining(null);
+    },
+    onError: (err: Error) => {
+      toast({ title: "Refinement failed", description: err.message, variant: "destructive" });
+      setRefining(null);
+    },
+  });
+
+  const confidenceColor = meta?.confidence === "high"
+    ? "text-emerald-600 dark:text-emerald-400"
+    : meta?.confidence === "low"
+    ? "text-amber-600 dark:text-amber-400"
+    : "text-muted-foreground";
+
+  return (
+    <div className="border rounded-md" data-testid={`response-editor-${question.slice(0, 15).replace(/\s/g, "-")}`}>
+      <div
+        className="flex items-center justify-between gap-2 p-3 cursor-pointer"
+        onClick={() => setExpanded(!expanded)}
+      >
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          {expanded ? <ChevronUp className="w-4 h-4 shrink-0 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 shrink-0 text-muted-foreground" />}
+          <h4 className="text-sm font-medium truncate">{question}</h4>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-xs text-muted-foreground">{wordCount} words</span>
+          {meta?.confidence && (
+            <Badge variant="outline" className="text-[10px]">
+              <span className={confidenceColor}>{meta.confidence}</span>
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="px-3 pb-3 space-y-3">
+          <Textarea
+            value={answer}
+            onChange={(e) => onUpdate(e.target.value)}
+            className="min-h-[160px] text-sm"
+            data-testid={`textarea-response-${question.slice(0, 20)}`}
+          />
+
+          <div className="flex items-center gap-1 flex-wrap">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); refineMutation.mutate("shorten"); }}
+              disabled={!!refining}
+              data-testid={`button-shorten-${question.slice(0, 10)}`}
+            >
+              {refining === "shorten" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Scissors className="w-3 h-3 mr-1" />}
+              Shorten
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); refineMutation.mutate("add_example"); }}
+              disabled={!!refining}
+              data-testid={`button-example-${question.slice(0, 10)}`}
+            >
+              {refining === "add_example" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Plus className="w-3 h-3 mr-1" />}
+              Add Example
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); refineMutation.mutate("make_specific"); }}
+              disabled={!!refining}
+              data-testid={`button-specific-${question.slice(0, 10)}`}
+            >
+              {refining === "make_specific" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Target className="w-3 h-3 mr-1" />}
+              Make Specific
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); refineMutation.mutate("strengthen"); }}
+              disabled={!!refining}
+              data-testid={`button-strengthen-${question.slice(0, 10)}`}
+            >
+              {refining === "strengthen" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Zap className="w-3 h-3 mr-1" />}
+              Strengthen
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); refineMutation.mutate("regenerate"); }}
+              disabled={!!refining}
+              data-testid={`button-regenerate-${question.slice(0, 10)}`}
+            >
+              {refining === "regenerate" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <RefreshCw className="w-3 h-3 mr-1" />}
+              Regenerate
+            </Button>
+          </div>
+
+          {meta?.customizations && meta.customizations.length > 0 && (
+            <div className="text-xs space-y-1">
+              <p className="font-medium flex items-center gap-1">
+                <Sparkles className="w-3 h-3" />
+                Customized for this funder:
+              </p>
+              <ul className="list-disc list-inside text-muted-foreground space-y-0.5">
+                {meta.customizations.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {meta?.suggestions && meta.suggestions.length > 0 && (
+            <>
+              <button
+                onClick={(e) => { e.stopPropagation(); setShowSuggestions(!showSuggestions); }}
+                className="text-xs flex items-center gap-1 text-muted-foreground"
+                data-testid={`button-toggle-suggestions-${question.slice(0, 10)}`}
+              >
+                <Lightbulb className="w-3 h-3" />
+                {meta.suggestions.length} AI suggestion{meta.suggestions.length !== 1 ? "s" : ""}
+                {showSuggestions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
+              {showSuggestions && (
+                <div className="text-xs space-y-1 p-2 rounded-md bg-muted/50">
+                  {meta.suggestions.map((s, i) => (
+                    <p key={i} className="text-muted-foreground">
+                      {s}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -126,6 +321,9 @@ export default function Applications() {
     submitted: apps?.filter((a) => a.status === "submitted").length ?? 0,
   };
 
+  const responseMeta = selectedApp?.responseMeta as Record<string, ResponseMeta> | undefined;
+  const funderPriorities = selectedApp?.funderPriorities as string[] | undefined;
+
   return (
     <div className="p-6 space-y-4 max-w-7xl mx-auto">
       <div>
@@ -133,7 +331,7 @@ export default function Applications() {
           Applications
         </h1>
         <p className="text-muted-foreground text-sm mt-1">
-          Review, edit, and track your grant applications
+          Review, edit, and refine your AI-generated grant applications
         </p>
       </div>
 
@@ -185,7 +383,7 @@ export default function Applications() {
       )}
 
       <Dialog open={!!selectedApp} onOpenChange={() => setSelectedApp(null)}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
           {selectedApp && (
             <>
               <DialogHeader>
@@ -193,42 +391,52 @@ export default function Applications() {
                 <DialogDescription>{selectedApp.grant?.funder}</DialogDescription>
               </DialogHeader>
 
-              {selectedApp.recommendedAmount && (
-                <div className="flex items-center gap-4 p-3 rounded-md bg-muted">
-                  <div>
-                    <p className="text-xs text-muted-foreground">Recommended Amount</p>
-                    <p className="text-lg font-bold">{formatCurrency(selectedApp.recommendedAmount)}</p>
+              <div className="flex items-center gap-3 flex-wrap">
+                {selectedApp.recommendedAmount && (
+                  <div className="flex items-center gap-2 p-2 rounded-md bg-muted flex-1 min-w-0">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Recommended</p>
+                      <p className="text-sm font-bold">{formatCurrency(selectedApp.recommendedAmount)}</p>
+                    </div>
+                    {selectedApp.amountJustification && (
+                      <>
+                        <Separator orientation="vertical" className="h-8" />
+                        <p className="text-[10px] text-muted-foreground flex-1">{selectedApp.amountJustification}</p>
+                      </>
+                    )}
                   </div>
-                  {selectedApp.amountJustification && (
-                    <>
-                      <Separator orientation="vertical" className="h-10" />
-                      <p className="text-xs text-muted-foreground flex-1">{selectedApp.amountJustification}</p>
-                    </>
-                  )}
-                </div>
-              )}
+                )}
+                {funderPriorities && funderPriorities.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {funderPriorities.slice(0, 4).map((p, i) => (
+                      <Badge key={i} variant="secondary" className="text-[10px]" data-testid={`badge-funder-priority-${i}`}>
+                        {p}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <ScrollArea className="flex-1 -mx-6 px-6">
-                <div className="space-y-4 pb-4">
+                <div className="space-y-3 pb-4">
                   {editedResponses && Object.entries(editedResponses).map(([question, answer]) => (
-                    <div key={question}>
-                      <label className="text-sm font-medium block mb-1.5">{question}</label>
-                      <Textarea
-                        value={answer}
-                        onChange={(e) =>
-                          setEditedResponses((prev) => ({
-                            ...prev,
-                            [question]: e.target.value,
-                          }))
-                        }
-                        className="min-h-[120px] text-sm"
-                        data-testid={`textarea-response-${question.slice(0, 20)}`}
-                      />
-                    </div>
+                    <ResponseEditor
+                      key={question}
+                      appId={selectedApp.id}
+                      question={question}
+                      answer={answer}
+                      meta={responseMeta?.[question]}
+                      onUpdate={(text) =>
+                        setEditedResponses((prev) => ({
+                          ...prev,
+                          [question]: text,
+                        }))
+                      }
+                    />
                   ))}
 
                   {selectedApp.budgetTable && selectedApp.budgetTable.length > 0 && (
-                    <div>
+                    <div className="border rounded-md p-3">
                       <h3 className="text-sm font-medium mb-2">Budget</h3>
                       <div className="rounded-md border">
                         <table className="w-full text-sm">
@@ -282,7 +490,6 @@ export default function Applications() {
                 </Select>
                 <Button
                   variant="outline"
-                  size="sm"
                   onClick={() => downloadMutation.mutate(selectedApp.id)}
                   data-testid="button-download-app"
                 >
@@ -290,7 +497,6 @@ export default function Applications() {
                   Download
                 </Button>
                 <Button
-                  size="sm"
                   onClick={() => {
                     updateMutation.mutate({
                       id: selectedApp.id,

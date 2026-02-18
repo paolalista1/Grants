@@ -3533,19 +3533,35 @@ ${sourceSections.join("\n\n")}`
       if (!grant) return res.status(404).json({ message: "Grant not found" });
 
       const nonprofit = await storage.getNonprofit();
+      const library = await storage.getAnswerLibrary();
+
       const profileInfo = nonprofit
         ? `Organization: ${nonprofit.name}\nEIN: ${nonprofit.ein || "N/A"}\nMission: ${nonprofit.mission || "N/A"}\nFounded: ${nonprofit.founded || "N/A"}\nAnnual Budget: $${nonprofit.annualBudget || "N/A"}\nGrant-Matching Terms: ${nonprofit.grantMatchingTerms?.join(", ") || "N/A"}\nService Area: ${nonprofit.serviceArea?.join(", ") || "N/A"}`
         : "No nonprofit profile available. Generate generic responses.";
+
+      const libraryContent = library.length > 0
+        ? library.map(e => `[${e.category}] Q: ${e.question}\nA: ${(e.answerLong || e.answerMedium || e.answerShort || "").slice(0, 600)}`).join("\n\n")
+        : "No answer library content available yet.";
+
+      const narrativeBlocks = nonprofit?.narrativeBlocks
+        ? Object.entries(nonprofit.narrativeBlocks).map(([k, v]) => `${k}: ${(v as string).slice(0, 400)}`).join("\n\n")
+        : "";
 
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
         max_tokens: 8192,
         messages: [{
           role: "user",
-          content: `You are a professional grant writer. Generate a complete application for this grant.
+          content: `You are an expert grant writer. Generate a complete, compelling application for this grant. Use the organization's own words and content from their Answer Library whenever possible — do NOT fabricate data or outcomes.
 
 NONPROFIT PROFILE:
 ${profileInfo}
+
+NARRATIVE BLOCKS FROM PROFILE:
+${narrativeBlocks || "None available"}
+
+ANSWER LIBRARY (reusable content the organization has already written):
+${libraryContent}
 
 GRANT DETAILS:
 Title: ${grant.title}
@@ -3555,17 +3571,33 @@ Focus Areas: ${grant.focusAreas?.join(", ") || "General"}
 Description: ${grant.description || "N/A"}
 Eligibility: ${grant.eligibility || "N/A"}
 
-Generate responses for common grant application questions. Return ONLY valid JSON:
+INSTRUCTIONS:
+1. Use the Answer Library content as the FOUNDATION for each response — customize it for this specific funder
+2. Align language with the funder's stated priorities and focus areas
+3. Include specific examples, data, and outcomes from the organization's profile
+4. Each response should directly address the question with compelling, funder-relevant content
+
+Return ONLY valid JSON (no markdown, no backticks):
 {
   "recommended_amount": number,
   "amount_justification": "brief explanation",
+  "funder_priorities": ["priority1", "priority2"],
   "responses": {
-    "Organization Mission & History": "500 word response...",
-    "Program Description": "750 word response...",
-    "Target Population & Need": "500 word response...",
-    "Goals & Objectives": "400 word response...",
-    "Evaluation Plan": "300 word response...",
-    "Sustainability Plan": "300 word response..."
+    "Organization Mission & History": "response text...",
+    "Program Description": "response text...",
+    "Target Population & Need": "response text...",
+    "Goals & Objectives": "response text...",
+    "Evaluation Plan": "response text...",
+    "Sustainability Plan": "response text...",
+    "Organizational Capacity": "response text..."
+  },
+  "response_meta": {
+    "Organization Mission & History": {
+      "word_count": 250,
+      "confidence": "high",
+      "customizations": ["Emphasized youth focus to match funder priority"],
+      "suggestions": ["Consider adding testimonial from program participant"]
+    }
   },
   "budget_table": [
     {"line_item": "Personnel", "amount": number},
@@ -3573,9 +3605,7 @@ Generate responses for common grant application questions. Return ONLY valid JSO
     {"line_item": "Travel", "amount": number},
     {"line_item": "Administrative", "amount": number}
   ]
-}
-
-Write compelling, specific, outcome-focused responses. Be concise.`
+}`
         }],
       });
 
@@ -3588,13 +3618,46 @@ Write compelling, specific, outcome-focused responses. Be concise.`
         return res.status(500).json({ message: "Failed to parse AI response" });
       }
 
+      const responseMeta: Record<string, any> = {};
+      if (appData.response_meta) {
+        for (const [q, meta] of Object.entries(appData.response_meta as Record<string, any>)) {
+          responseMeta[q] = {
+            wordCount: meta.word_count || (appData.responses?.[q] ? appData.responses[q].split(/\s+/).length : 0),
+            confidence: meta.confidence || "medium",
+            customizations: meta.customizations || [],
+            suggestions: meta.suggestions || [],
+            sourceLibraryIds: [],
+          };
+        }
+      }
+      if (appData.responses) {
+        for (const [q, text] of Object.entries(appData.responses as Record<string, string>)) {
+          if (!responseMeta[q]) {
+            responseMeta[q] = {
+              wordCount: text.split(/\s+/).length,
+              confidence: "medium",
+              customizations: [],
+              suggestions: [],
+              sourceLibraryIds: [],
+            };
+          }
+        }
+      }
+
+      const budgetTable = (appData.budget_table || []).map((item: any) => ({
+        lineItem: item.line_item || item.lineItem || "Unknown",
+        amount: item.amount || 0,
+      }));
+
       const application = await storage.createApplication({
         grantId: grant.id,
         nonprofitId: nonprofit?.id || null,
         generatedResponses: appData.responses || {},
+        responseMeta: responseMeta,
+        funderPriorities: appData.funder_priorities || null,
         recommendedAmount: appData.recommended_amount || null,
         amountJustification: appData.amount_justification || null,
-        budgetTable: appData.budget_table || [],
+        budgetTable: budgetTable,
         status: "drafting",
       });
 
@@ -4022,6 +4085,243 @@ Return ONLY valid JSON:
       }
 
       res.json({ message: `Seeded ${added} new grant sources (${skipped} already existed)`, added, skipped, total: added + existingSources.length });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Answer Library CRUD
+  app.get("/api/answer-library", async (_req, res) => {
+    try {
+      const entries = await storage.getAnswerLibrary();
+      res.json(entries);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/answer-library", async (req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      const data = {
+        ...req.body,
+        nonprofitId: req.body.nonprofitId || nonprofit?.id || null,
+      };
+      const entry = await storage.createAnswerLibraryEntry(data);
+      res.status(201).json(entry);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.patch("/api/answer-library/:id", async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      const entry = await storage.updateAnswerLibraryEntry(id, req.body);
+      res.json(entry);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.delete("/api/answer-library/:id", async (req, res) => {
+    try {
+      await storage.deleteAnswerLibraryEntry(parseInt(req.params.id));
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  app.post("/api/answer-library/seed-from-profile", async (_req, res) => {
+    try {
+      const nonprofit = await storage.getNonprofit();
+      if (!nonprofit) return res.status(404).json({ message: "No profile found" });
+
+      const existing = await storage.getAnswerLibrary();
+      if (existing.length > 0) {
+        return res.json({ message: "Library already has entries", count: existing.length });
+      }
+
+      const entries: Array<{ category: string; question: string; answerShort?: string; answerMedium?: string; answerLong?: string; tags?: string[] }> = [];
+
+      if (nonprofit.mission) {
+        const words = nonprofit.mission.split(/\s+/);
+        entries.push({
+          category: "Organization Info",
+          question: "Describe your organization's mission and history",
+          answerShort: words.length > 100 ? words.slice(0, 100).join(" ") + "..." : nonprofit.mission,
+          answerMedium: nonprofit.mission,
+          answerLong: nonprofit.mission + (nonprofit.narrativeBlocks?.["organizational_history"] ? "\n\n" + nonprofit.narrativeBlocks["organizational_history"] : ""),
+          tags: ["mission", "history"],
+        });
+      }
+
+      if (nonprofit.narrativeBlocks?.["programs_overview"]) {
+        entries.push({
+          category: "Programs & Impact",
+          question: "Describe your programs and services",
+          answerMedium: nonprofit.narrativeBlocks["programs_overview"],
+          tags: ["programs", "services"],
+        });
+      }
+
+      if (nonprofit.programs && nonprofit.programs.length > 0) {
+        for (const program of nonprofit.programs) {
+          entries.push({
+            category: "Programs & Impact",
+            question: `Describe the ${program.name} program`,
+            answerMedium: program.description,
+            tags: ["program", program.name.toLowerCase()],
+          });
+        }
+      }
+
+      if (nonprofit.narrativeBlocks?.["impact"]) {
+        entries.push({
+          category: "Programs & Impact",
+          question: "What impact has your organization achieved?",
+          answerMedium: nonprofit.narrativeBlocks["impact"],
+          tags: ["impact", "outcomes"],
+        });
+      }
+
+      if (nonprofit.narrativeBlocks?.["partnerships"]) {
+        entries.push({
+          category: "Organization Info",
+          question: "Describe your organization's partnerships and collaborations",
+          answerMedium: nonprofit.narrativeBlocks["partnerships"],
+          tags: ["partnerships", "collaborations"],
+        });
+      }
+
+      if (nonprofit.narrativeBlocks?.["advocacy_policy"]) {
+        entries.push({
+          category: "Programs & Impact",
+          question: "Describe your advocacy and policy work",
+          answerMedium: nonprofit.narrativeBlocks["advocacy_policy"],
+          tags: ["advocacy", "policy"],
+        });
+      }
+
+      if (nonprofit.outcomes && nonprofit.outcomes.length > 0) {
+        const outcomesText = nonprofit.outcomes.map(o => `${o.metric}: ${o.value}`).join("\n");
+        entries.push({
+          category: "Programs & Impact",
+          question: "What are your key outcomes and metrics?",
+          answerMedium: outcomesText,
+          tags: ["outcomes", "metrics", "evaluation"],
+        });
+      }
+
+      if (nonprofit.serviceArea && nonprofit.serviceArea.length > 0) {
+        entries.push({
+          category: "Organization Info",
+          question: "Describe your target population and service area",
+          answerShort: `We serve communities in ${nonprofit.serviceArea.join(", ")}.`,
+          tags: ["geography", "population"],
+        });
+      }
+
+      if (nonprofit.annualBudget) {
+        entries.push({
+          category: "Financials",
+          question: "What is your organization's annual budget?",
+          answerShort: `Our annual operating budget is $${nonprofit.annualBudget.toLocaleString()}.`,
+          tags: ["budget", "financials"],
+        });
+      }
+
+      if (nonprofit.personnel && nonprofit.personnel.length > 0) {
+        const personnelText = nonprofit.personnel.map(p => `${p.name} - ${p.title}`).join("\n");
+        entries.push({
+          category: "Organization Info",
+          question: "Describe your leadership team",
+          answerMedium: personnelText,
+          tags: ["leadership", "staff", "team"],
+        });
+      }
+
+      let created = 0;
+      for (const entry of entries) {
+        await storage.createAnswerLibraryEntry({
+          nonprofitId: nonprofit.id,
+          category: entry.category,
+          question: entry.question,
+          answerShort: entry.answerShort || null,
+          answerMedium: entry.answerMedium || null,
+          answerLong: entry.answerLong || null,
+          tags: entry.tags || null,
+          sortOrder: created,
+        });
+        created++;
+      }
+
+      res.json({ message: `Seeded ${created} answer library entries from profile`, count: created });
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
+  // Application refinement - AI quick actions on individual responses
+  app.post("/api/applications/:id/refine", async (req, res) => {
+    try {
+      const appId = parseInt(req.params.id);
+      const { question, action, currentText } = req.body;
+
+      if (!question || !action || !currentText) {
+        return res.status(400).json({ message: "question, action, and currentText are required" });
+      }
+
+      const appResult = await storage.getApplication(appId);
+      if (!appResult) return res.status(404).json({ message: "Application not found" });
+
+      const nonprofit = await storage.getNonprofit();
+      const library = await storage.getAnswerLibrary();
+
+      const libraryContext = library
+        .filter(e => e.answerMedium || e.answerLong)
+        .slice(0, 10)
+        .map(e => `[${e.category}] ${e.question}: ${(e.answerMedium || e.answerShort || "").slice(0, 300)}`)
+        .join("\n");
+
+      const actionPrompts: Record<string, string> = {
+        shorten: `Shorten this response by approximately 20% while preserving key information and impact. Maintain the same tone and keep specific data/examples. Return ONLY the shortened text.`,
+        add_example: `Add a specific, compelling example or success story to strengthen this response. Use relevant information from the organization's profile. Return the FULL revised text with the example integrated naturally.`,
+        make_specific: `Make this response more specific and data-driven. Replace vague language with concrete details, numbers, and outcomes. Use the organization's profile data. Return the FULL revised text.`,
+        regenerate: `Completely rewrite this grant application response. Create a fresh, compelling version that directly answers the question using the organization's profile. Return ONLY the new text.`,
+        strengthen: `Strengthen the impact and persuasiveness of this response. Add stronger action verbs, clearer outcomes, and more compelling framing. Return the FULL revised text.`,
+      };
+
+      const actionPrompt = actionPrompts[action] || actionPrompts.regenerate;
+
+      const message = await anthropic.messages.create({
+        model: "claude-sonnet-4-5",
+        max_tokens: 4096,
+        messages: [{
+          role: "user",
+          content: `You are a professional grant writer. ${actionPrompt}
+
+QUESTION: ${question}
+
+CURRENT RESPONSE:
+${currentText}
+
+ORGANIZATION CONTEXT:
+Name: ${nonprofit?.name || "Unknown"}
+Mission: ${nonprofit?.mission?.slice(0, 500) || "N/A"}
+
+ANSWER LIBRARY EXCERPTS:
+${libraryContext}
+
+Write ONLY the refined response text. No explanations, no headers, no JSON wrapping.`
+        }],
+      });
+
+      const refinedText = message.content[0].type === "text" ? message.content[0].text.trim() : "";
+      const wordCount = refinedText.split(/\s+/).length;
+
+      res.json({ refinedText, wordCount, action });
     } catch (e: any) {
       res.status(500).json({ message: e.message });
     }

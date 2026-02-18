@@ -1,6 +1,6 @@
 import { db } from "./db";
 import {
-  nonprofits, grants, documents, applications, grantFeedback, grantSources, notifications,
+  nonprofits, grants, documents, applications, grantFeedback, grantSources, notifications, answerLibrary,
   type Nonprofit, type InsertNonprofit,
   type Grant, type InsertGrant,
   type Document, type InsertDocument,
@@ -8,6 +8,7 @@ import {
   type GrantFeedback, type InsertGrantFeedback,
   type GrantSource, type InsertGrantSource,
   type Notification, type InsertNotification,
+  type AnswerLibraryEntry, type InsertAnswerLibraryEntry,
 } from "@shared/schema";
 import { eq, desc, gte, sql, and } from "drizzle-orm";
 
@@ -48,6 +49,13 @@ export interface IStorage {
   createNotification(data: InsertNotification): Promise<Notification>;
   markNotificationRead(id: number): Promise<void>;
   markAllNotificationsRead(): Promise<void>;
+
+  getAnswerLibrary(nonprofitId?: number): Promise<AnswerLibraryEntry[]>;
+  getAnswerLibraryEntry(id: number): Promise<AnswerLibraryEntry | undefined>;
+  getAnswerLibraryByCategory(category: string): Promise<AnswerLibraryEntry[]>;
+  createAnswerLibraryEntry(data: InsertAnswerLibraryEntry): Promise<AnswerLibraryEntry>;
+  updateAnswerLibraryEntry(id: number, data: Partial<InsertAnswerLibraryEntry>): Promise<AnswerLibraryEntry>;
+  deleteAnswerLibraryEntry(id: number): Promise<void>;
 
   getDashboardStats(): Promise<{
     newGrantsThisWeek: number;
@@ -207,6 +215,43 @@ export class DatabaseStorage implements IStorage {
 
   async markAllNotificationsRead(): Promise<void> {
     await db.update(notifications).set({ read: true }).where(eq(notifications.read, false));
+  }
+
+  async getAnswerLibrary(nonprofitId?: number): Promise<AnswerLibraryEntry[]> {
+    if (nonprofitId) {
+      return db.select().from(answerLibrary)
+        .where(eq(answerLibrary.nonprofitId, nonprofitId))
+        .orderBy(answerLibrary.category, answerLibrary.sortOrder);
+    }
+    return db.select().from(answerLibrary).orderBy(answerLibrary.category, answerLibrary.sortOrder);
+  }
+
+  async getAnswerLibraryEntry(id: number): Promise<AnswerLibraryEntry | undefined> {
+    const [entry] = await db.select().from(answerLibrary).where(eq(answerLibrary.id, id));
+    return entry;
+  }
+
+  async getAnswerLibraryByCategory(category: string): Promise<AnswerLibraryEntry[]> {
+    return db.select().from(answerLibrary)
+      .where(eq(answerLibrary.category, category))
+      .orderBy(answerLibrary.sortOrder);
+  }
+
+  async createAnswerLibraryEntry(data: InsertAnswerLibraryEntry): Promise<AnswerLibraryEntry> {
+    const [entry] = await db.insert(answerLibrary).values(data).returning();
+    return entry;
+  }
+
+  async updateAnswerLibraryEntry(id: number, data: Partial<InsertAnswerLibraryEntry>): Promise<AnswerLibraryEntry> {
+    const [entry] = await db.update(answerLibrary)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(answerLibrary.id, id))
+      .returning();
+    return entry;
+  }
+
+  async deleteAnswerLibraryEntry(id: number): Promise<void> {
+    await db.delete(answerLibrary).where(eq(answerLibrary.id, id));
   }
 
   async getDashboardStats() {

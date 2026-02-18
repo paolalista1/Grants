@@ -152,11 +152,34 @@ export const notifications = pgTable("notifications", {
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 
+export const answerLibrary = pgTable("answer_library", {
+  id: serial("id").primaryKey(),
+  nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
+  category: text("category").notNull(),
+  question: text("question").notNull(),
+  answerShort: text("answer_short"),
+  answerMedium: text("answer_medium"),
+  answerLong: text("answer_long"),
+  tags: text("tags").array(),
+  sortOrder: integer("sort_order").default(0),
+  createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+  updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
 export const applications = pgTable("applications", {
   id: serial("id").primaryKey(),
   grantId: integer("grant_id").references(() => grants.id, { onDelete: "cascade" }).notNull(),
   nonprofitId: integer("nonprofit_id").references(() => nonprofits.id, { onDelete: "cascade" }),
   generatedResponses: jsonb("generated_responses").$type<Record<string, string>>(),
+  responseMeta: jsonb("response_meta").$type<Record<string, {
+    wordCount: number;
+    wordLimit?: number;
+    confidence: string;
+    customizations: string[];
+    suggestions: string[];
+    sourceLibraryIds: number[];
+  }>>(),
+  funderPriorities: jsonb("funder_priorities").$type<string[]>(),
   recommendedAmount: integer("recommended_amount"),
   amountJustification: text("amount_justification"),
   budgetTable: jsonb("budget_table").$type<Array<{ lineItem: string; amount: number }>>(),
@@ -173,6 +196,7 @@ export const insertApplicationSchema = createInsertSchema(applications).omit({ i
 export const insertGrantFeedbackSchema = createInsertSchema(grantFeedback).omit({ id: true, createdAt: true });
 export const insertGrantSourceSchema = createInsertSchema(grantSources).omit({ id: true, createdAt: true });
 export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
+export const insertAnswerLibrarySchema = createInsertSchema(answerLibrary).omit({ id: true, createdAt: true, updatedAt: true });
 
 export type Nonprofit = typeof nonprofits.$inferSelect;
 export type InsertNonprofit = z.infer<typeof insertNonprofitSchema>;
@@ -188,3 +212,5 @@ export type GrantSource = typeof grantSources.$inferSelect;
 export type InsertGrantSource = z.infer<typeof insertGrantSourceSchema>;
 export type Notification = typeof notifications.$inferSelect;
 export type InsertNotification = z.infer<typeof insertNotificationSchema>;
+export type AnswerLibraryEntry = typeof answerLibrary.$inferSelect;
+export type InsertAnswerLibraryEntry = z.infer<typeof insertAnswerLibrarySchema>;

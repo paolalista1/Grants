@@ -7,6 +7,7 @@ import {
   Building2,
   Upload,
   BarChart3,
+  BookOpen,
 } from "lucide-react";
 import {
   Sidebar,
@@ -26,6 +27,7 @@ const mainNav = [
   { title: "Calendar", url: "/calendar", icon: CalendarDays },
   { title: "Grants", url: "/grants", icon: Search },
   { title: "Applications", url: "/applications", icon: FileText },
+  { title: "Answer Library", url: "/answer-library", icon: BookOpen },
 ];
 
 const setupNav = [

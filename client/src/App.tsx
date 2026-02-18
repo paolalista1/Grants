@@ -15,6 +15,7 @@ import Grants from "@/pages/grants";
 import Applications from "@/pages/applications";
 import Profile from "@/pages/profile";
 import Documents from "@/pages/documents";
+import AnswerLibrary from "@/pages/answer-library";
 import Onboarding from "@/pages/onboarding";
 import NotFound from "@/pages/not-found";
 import type { Nonprofit } from "@shared/schema";
@@ -40,6 +41,7 @@ function AppRouter() {
       <Route path="/applications" component={Applications} />
       <Route path="/profile" component={Profile} />
       <Route path="/documents" component={Documents} />
+      <Route path="/answer-library" component={AnswerLibrary} />
       <Route path="/onboarding" component={Onboarding} />
       <Route component={NotFound} />
     </Switch>
