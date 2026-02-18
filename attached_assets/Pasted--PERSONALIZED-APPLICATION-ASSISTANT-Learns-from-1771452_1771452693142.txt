@@ -1,0 +1,718 @@
+// ============================================
+// PERSONALIZED APPLICATION ASSISTANT
+// Learns from each user's writing style, preferences, and success patterns
+// ============================================
+
+/*
+KEY FEATURES:
+1. Side-by-side mode: Generated responses | Actual grant form
+2. User-specific learning: Tracks edits, tone preferences, success patterns
+3. Outcome tracking: Learns what works when grants are accepted/rejected
+4. Writing style fingerprint: Each user has unique tone/approach
+5. Smart defaults: System gets better with every application
+
+PHILOSOPHY:
+- User is the expert on their org and their writing voice
+- AI is the assistant that learns their preferences
+- System adapts to each user, not one-size-fits-all
+*/
+
+// ============================================
+// PART 1: USER WRITING PROFILE
+// Track each user's unique preferences and patterns
+// ============================================
+
+const USER_WRITING_PROFILE_SCHEMA = {
+  user_id: '',
+  nonprofit_id: '',
+  
+  // Writing style preferences (learned from edits)
+  writing_style: {
+    tone: 'professional|conversational|academic|passionate',
+    voice: 'first_person_plural|third_person|we_focused',
+    formality_level: 1-10, // 1=casual, 10=formal
+    
+    // Learned from user edits
+    prefers_short_sentences: true,
+    prefers_data_heavy: false,
+    prefers_storytelling: true,
+    prefers_specific_examples: true,
+    
+    // Specific phrases user tends to use/avoid
+    signature_phrases: [
+      "community-driven approach",
+      "measurable impact",
+      "evidence-based programming"
+    ],
+    avoided_phrases: [
+      "at-risk youth", // User finds this stigmatizing
+      "underserved communities" // User prefers "historically marginalized"
+    ]
+  },
+  
+  // Content preferences (learned from what user keeps vs changes)
+  content_preferences: {
+    mission_statement_version: 'concise', // vs 'detailed'
+    how_describes_impact: 'data_first|story_first|balanced',
+    budget_narrative_style: 'line_by_line|category_summary',
+    
+    // Which success stories user uses most
+    favorite_success_stories: [
+      { story_id: 'story_3', times_used: 12 },
+      { story_id: 'story_1', times_used: 8 }
+    ],
+    
+    // Which program descriptions resonate
+    effective_program_descriptions: [
+      { program_id: 'prog_2', acceptance_rate: 0.85 }
+    ]
+  },
+  
+  // Success patterns (learned from outcomes)
+  success_patterns: {
+    // Grants won vs lost by type
+    success_by_funder_type: {
+      'foundation': { applied: 10, won: 6, win_rate: 0.6 },
+      'corporate': { applied: 5, won: 2, win_rate: 0.4 },
+      'government': { applied: 8, won: 3, win_rate: 0.375 }
+    },
+    
+    // Which approaches work for which funders
+    successful_approaches: [
+      {
+        funder_type: 'youth_development_foundations',
+        what_worked: 'Leading with data, specific measurable outcomes, youth voice quotes',
+        what_didnt: 'Generic mission statement, vague impact claims'
+      }
+    ],
+    
+    // Typical edits user makes to AI-generated content
+    common_edits: [
+      {
+        type: 'tone_adjustment',
+        pattern: 'Makes language more direct, removes flowery adjectives',
+        frequency: 0.8 // 80% of time
+      },
+      {
+        type: 'adds_specificity',
+        pattern: 'Adds specific numbers, names, locations',
+        frequency: 0.9
+      },
+      {
+        type: 'removes_jargon',
+        pattern: 'Replaces nonprofit jargon with plain language',
+        frequency: 0.7
+      }
+    ]
+  },
+  
+  // Technical preferences
+  ui_preferences: {
+    default_view: 'split_screen', // vs 'full_editor'
+    auto_save_frequency: 30, // seconds
+    show_word_count: true,
+    show_ai_suggestions: true,
+    show_comparison_mode: false
+  },
+  
+  // Learning data
+  total_applications: 23,
+  total_edits_made: 847,
+  avg_editing_time: 28, // minutes per application
+  last_updated: '2026-02-16T11:30:00Z'
+};
+
+// ============================================
+// PART 2: EDIT TRACKING & LEARNING SYSTEM
+// ============================================
+
+class ApplicationLearningEngine {
+  
+  // Track every edit user makes to AI-generated content
+  async trackEdit(userId, applicationId, edit) {
+    await db.run(`
+      INSERT INTO user_edits (
+        user_id, application_id, question_id,
+        original_text, edited_text, edit_type, timestamp
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, [
+      userId,
+      applicationId,
+      edit.question_id,
+      edit.original_text,
+      edit.edited_text,
+      this.classifyEdit(edit),
+      new Date().toISOString()
+    ]);
+    
+    // Analyze edit to update user profile
+    await this.learnFromEdit(userId, edit);
+  }
+  
+  classifyEdit(edit) {
+    const original = edit.original_text;
+    const edited = edit.edited_text;
+    
+    // Detect what kind of edit this was
+    if (edited.length < original.length * 0.8) {
+      return 'shortened';
+    }
+    if (edited.length > original.length * 1.2) {
+      return 'expanded';
+    }
+    if (this.hasMoreNumbers(edited, original)) {
+      return 'added_data';
+    }
+    if (this.hasMoreSpecifics(edited, original)) {
+      return 'added_specificity';
+    }
+    if (this.toneChanged(edited, original)) {
+      return 'tone_adjustment';
+    }
+    if (this.structureChanged(edited, original)) {
+      return 'restructured';
+    }
+    
+    return 'content_refinement';
+  }
+  
+  async learnFromEdit(userId, edit) {
+    const profile = await this.getUserProfile(userId);
+    
+    // Learn tone preferences
+    if (edit.edit_type === 'tone_adjustment') {
+      const originalTone = await this.detectTone(edit.original_text);
+      const editedTone = await this.detectTone(edit.edited_text);
+      
+      // User prefers this tone
+      profile.writing_style.tone = editedTone;
+      profile.writing_style.formality_level = await this.detectFormality(edit.edited_text);
+    }
+    
+    // Learn content preferences
+    if (edit.edit_type === 'added_data') {
+      profile.content_preferences.how_describes_impact = 'data_first';
+      profile.writing_style.prefers_data_heavy = true;
+    }
+    
+    if (edit.edit_type === 'added_specificity') {
+      profile.writing_style.prefers_specific_examples = true;
+    }
+    
+    // Learn phrase preferences
+    const addedPhrases = this.extractNewPhrases(edit.original_text, edit.edited_text);
+    const removedPhrases = this.extractRemovedPhrases(edit.original_text, edit.edited_text);
+    
+    for (const phrase of addedPhrases) {
+      if (!profile.writing_style.signature_phrases.includes(phrase)) {
+        profile.writing_style.signature_phrases.push(phrase);
+      }
+    }
+    
+    for (const phrase of removedPhrases) {
+      if (!profile.writing_style.avoided_phrases.includes(phrase)) {
+        profile.writing_style.avoided_phrases.push(phrase);
+      }
+    }
+    
+    // Save updated profile
+    await this.saveUserProfile(userId, profile);
+  }
+  
+  // Learn from application outcomes
+  async trackOutcome(userId, applicationId, outcome) {
+    await db.run(`
+      INSERT INTO application_outcomes (
+        user_id, application_id, grant_id, outcome, submitted_date, decision_date
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `, [
+      userId,
+      applicationId,
+      outcome.grant_id,
+      outcome.status, // 'awarded', 'rejected', 'pending'
+      outcome.submitted_date,
+      outcome.decision_date
+    ]);
+    
+    if (outcome.status === 'awarded' || outcome.status === 'rejected') {
+      await this.learnFromOutcome(userId, applicationId, outcome);
+    }
+  }
+  
+  async learnFromOutcome(userId, applicationId, outcome) {
+    // Get the application content that was submitted
+    const application = await db.get(
+      'SELECT * FROM applications WHERE id = ?',
+      [applicationId]
+    );
+    
+    const grant = await db.get(
+      'SELECT * FROM grants WHERE id = ?',
+      [application.grant_id]
+    );
+    
+    const profile = await this.getUserProfile(userId);
+    
+    // Update success patterns
+    const funderType = grant.funder_type;
+    if (!profile.success_patterns.success_by_funder_type[funderType]) {
+      profile.success_patterns.success_by_funder_type[funderType] = {
+        applied: 0,
+        won: 0,
+        win_rate: 0
+      };
+    }
+    
+    profile.success_patterns.success_by_funder_type[funderType].applied++;
+    
+    if (outcome.status === 'awarded') {
+      profile.success_patterns.success_by_funder_type[funderType].won++;
+      
+      // This approach worked - remember it
+      await this.extractSuccessfulApproach(userId, application, grant);
+    }
+    
+    // Recalculate win rate
+    const stats = profile.success_patterns.success_by_funder_type[funderType];
+    stats.win_rate = stats.won / stats.applied;
+    
+    await this.saveUserProfile(userId, profile);
+  }
+  
+  async extractSuccessfulApproach(userId, application, grant) {
+    // Use AI to analyze what made this application successful
+    const prompt = `Analyze this successful grant application and identify what likely made it effective.
+
+GRANT:
+Funder: ${grant.funder}
+Funder type: ${grant.funder_type}
+Focus: ${grant.description}
+
+APPLICATION CONTENT:
+${JSON.stringify(application.responses)}
+
+CONTEXT:
+This application was AWARDED funding.
+
+Identify:
+1. What specific elements likely resonated with this funder?
+2. What approach was used (data-heavy, story-driven, outcomes-focused, etc.)?
+3. What tone/style was effective?
+4. Any specific phrases or framings that were compelling?
+
+Return JSON:
+{
+  "successful_elements": ["Specific measurable outcomes", "Local data from target community"],
+  "effective_approach": "Led with problem statement using local data, then presented solution with measurable milestones",
+  "tone": "Professional but accessible, avoided jargon",
+  "standout_phrases": ["Evidence-based approach grounded in community input"],
+  "lessons": "This funder values community voice and data-driven decision making"
+}`;
+
+    const analysis = await callClaudeAPI(prompt);
+    
+    // Store this learning
+    await db.run(`
+      INSERT INTO successful_approaches (
+        user_id, funder_type, analysis, created_at
+      ) VALUES (?, ?, ?, ?)
+    `, [
+      userId,
+      grant.funder_type,
+      JSON.stringify(analysis),
+      new Date().toISOString()
+    ]);
+    
+    return analysis;
+  }
+}
+
+// ============================================
+// PART 3: PERSONALIZED CONTENT GENERATION
+// Use user's profile to generate content that matches their style
+// ============================================
+
+async function generatePersonalizedResponse(question, grant, userProfile, answerLibrary) {
+  const prompt = `Generate a grant application response that matches this user's unique writing style.
+
+USER'S WRITING PROFILE:
+Tone: ${userProfile.writing_style.tone}
+Formality: ${userProfile.writing_style.formality_level}/10
+Prefers: ${JSON.stringify(userProfile.writing_style)}
+Signature phrases: ${userProfile.writing_style.signature_phrases.join(', ')}
+AVOID these phrases: ${userProfile.writing_style.avoided_phrases.join(', ')}
+
+USER'S SUCCESS PATTERNS:
+This user has ${userProfile.success_patterns.success_by_funder_type[grant.funder_type]?.win_rate * 100}% success rate with ${grant.funder_type} funders.
+
+Successful approaches for similar funders:
+${JSON.stringify(userProfile.success_patterns.successful_approaches.filter(a => 
+  a.funder_type === grant.funder_type
+))}
+
+GRANT CONTEXT:
+Question: ${question.question}
+Word limit: ${question.word_limit}
+Funder: ${grant.funder}
+Funder priorities: ${grant.funder_priorities}
+
+ORGANIZATION CONTENT:
+${JSON.stringify(answerLibrary)}
+
+YOUR TASK:
+Write a response that:
+1. MATCHES the user's established writing style (tone, formality, structure)
+2. USES their signature phrases naturally
+3. AVOIDS phrases they consistently remove
+4. APPLIES approaches that worked for them with similar funders
+5. INCORPORATES their content preferences (data-first vs story-first, etc.)
+
+This should sound like THEY wrote it, not like generic AI text.
+
+Return JSON:
+{
+  "response": "The response text...",
+  "word_count": 245,
+  "style_notes": "Used conversational tone with specific data points, as user prefers",
+  "confidence": "high|medium|low"
+}`;
+
+  const response = await callClaudeAPI(prompt);
+  return response;
+}
+
+// ============================================
+// PART 4: SIDE-BY-SIDE MODE WITH ACTUAL GRANT SITE
+// ============================================
+
+function ApplicationSplitScreen({ grant, application }) {
+  const [responses, setResponses] = useState({});
+  const [activeQuestion, setActiveQuestion] = useState(null);
+  const [iframeUrl, setIframeUrl] = useState(grant.application_url);
+  
+  return (
+    <Container>
+      {/* Left side: AI-generated responses */}
+      <LeftPanel width="45%">
+        <Header>
+          <h2>Your Draft Responses</h2>
+          <button onClick={() => exportAll()}>Export All</button>
+        </Header>
+        
+        <QuestionsList>
+          {application.questions.map(q => (
+            <QuestionBlock 
+              key={q.id}
+              active={activeQuestion === q.id}
+              onClick={() => setActiveQuestion(q.id)}
+            >
+              <QuestionText>{q.question}</QuestionText>
+              
+              <ResponseEditor
+                value={responses[q.id]?.text || ''}
+                onChange={(text) => handleEdit(q.id, text)}
+                onBlur={() => trackEdit(q.id)}
+                placeholder="AI-generated response will appear here..."
+              />
+              
+              <MetaInfo>
+                <WordCount 
+                  current={countWords(responses[q.id]?.text)}
+                  limit={q.word_limit}
+                  warning={countWords(responses[q.id]?.text) > q.word_limit}
+                />
+                
+                {responses[q.id]?.edited && (
+                  <EditedBadge>✏️ Edited</EditedBadge>
+                )}
+              </MetaInfo>
+              
+              <QuickActions>
+                <CopyButton onClick={() => copyToClipboard(responses[q.id]?.text)}>
+                  📋 Copy
+                </CopyButton>
+                <RegenerateButton onClick={() => regenerate(q.id)}>
+                  ↻ Regenerate
+                </RegenerateButton>
+              </QuickActions>
+            </QuestionBlock>
+          ))}
+        </QuestionsList>
+      </LeftPanel>
+      
+      {/* Right side: Actual grant application site */}
+      <RightPanel width="55%">
+        <IframeHeader>
+          <URLBar>
+            <input 
+              value={iframeUrl}
+              onChange={(e) => setIframeUrl(e.target.value)}
+              placeholder="Grant application URL"
+            />
+            <button onClick={() => window.open(iframeUrl, '_blank')}>
+              Open in new tab ↗
+            </button>
+          </URLBar>
+          
+          <HelpText>
+            👉 Copy responses from left panel and paste into the grant form
+          </HelpText>
+        </IframeHeader>
+        
+        <iframe
+          src={iframeUrl}
+          title="Grant Application"
+          style={{
+            width: '100%',
+            height: 'calc(100vh - 200px)',
+            border: 'none',
+            borderRadius: '8px'
+          }}
+          sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+        />
+      </RightPanel>
+      
+      {/* Floating save button */}
+      <FloatingActions>
+        <SaveButton onClick={() => saveProgress()}>
+          💾 Save Progress
+        </SaveButton>
+        <SubmitButton onClick={() => markAsSubmitted()}>
+          ✓ Mark as Submitted
+        </SubmitButton>
+      </FloatingActions>
+    </Container>
+  );
+}
+
+// ============================================
+// PART 5: EDIT TRACKING IN REAL-TIME
+// ============================================
+
+function ResponseEditor({ value, onChange, onBlur, questionId }) {
+  const [originalValue] = useState(value); // AI-generated original
+  const [hasEdits, setHasEdits] = useState(false);
+  const learningEngine = new ApplicationLearningEngine();
+  
+  const handleChange = (newValue) => {
+    onChange(newValue);
+    setHasEdits(newValue !== originalValue);
+  };
+  
+  const handleBlur = async () => {
+    if (hasEdits) {
+      // Track this edit for learning
+      await learningEngine.trackEdit(currentUserId, currentApplicationId, {
+        question_id: questionId,
+        original_text: originalValue,
+        edited_text: value
+      });
+    }
+    
+    onBlur();
+  };
+  
+  return (
+    <Editor
+      value={value}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      // ... other props
+    />
+  );
+}
+
+// ============================================
+// PART 6: OUTCOME TRACKING UI
+// ============================================
+
+function OutcomeTracker({ application, grant }) {
+  const [outcome, setOutcome] = useState(application.outcome || 'pending');
+  const [feedbackNotes, setFeedbackNotes] = useState('');
+  const learningEngine = new ApplicationLearningEngine();
+  
+  const handleOutcomeChange = async (newOutcome) => {
+    setOutcome(newOutcome);
+    
+    await learningEngine.trackOutcome(currentUserId, application.id, {
+      grant_id: grant.id,
+      status: newOutcome,
+      submitted_date: application.submitted_date,
+      decision_date: new Date().toISOString()
+    });
+    
+    // Show learning insights
+    if (newOutcome === 'awarded') {
+      showSuccessInsights(application, grant);
+    } else if (newOutcome === 'rejected') {
+      showLearningOpportunity(application, grant);
+    }
+  };
+  
+  return (
+    <OutcomePanel>
+      <h3>Application Status</h3>
+      
+      <StatusButtons>
+        <StatusButton
+          active={outcome === 'pending'}
+          onClick={() => handleOutcomeChange('pending')}
+        >
+          ⏳ Pending
+        </StatusButton>
+        <StatusButton
+          active={outcome === 'awarded'}
+          onClick={() => handleOutcomeChange('awarded')}
+          success
+        >
+          ✅ Awarded
+        </StatusButton>
+        <StatusButton
+          active={outcome === 'rejected'}
+          onClick={() => handleOutcomeChange('rejected')}
+          rejected
+        >
+          ❌ Rejected
+        </StatusButton>
+      </StatusButtons>
+      
+      {outcome === 'awarded' && (
+        <SuccessPanel>
+          <h4>🎉 Congratulations!</h4>
+          <p>What do you think made this application successful?</p>
+          <textarea
+            placeholder="E.g., 'They loved our data on community impact' or 'The personal story resonated'"
+            value={feedbackNotes}
+            onChange={(e) => setFeedbackNotes(e.target.value)}
+          />
+          <button onClick={() => saveSuccessFeedback()}>
+            Save insights for future applications
+          </button>
+        </SuccessPanel>
+      )}
+      
+      {outcome === 'rejected' && (
+        <LearningPanel>
+          <h4>Learning Opportunity</h4>
+          <p>What could be improved for next time?</p>
+          <textarea
+            placeholder="E.g., 'Need stronger evaluation plan' or 'Budget was unclear'"
+            value={feedbackNotes}
+            onChange={(e) => setFeedbackNotes(e.target.value)}
+          />
+          <button onClick={() => saveLearningFeedback()}>
+            Save for future improvement
+          </button>
+        </LearningPanel>
+      )}
+    </OutcomePanel>
+  );
+}
+
+// ============================================
+// PART 7: DATABASE SCHEMA FOR LEARNING
+// ============================================
+
+const LEARNING_SCHEMA = `
+-- User writing profiles
+CREATE TABLE user_writing_profiles (
+  user_id TEXT PRIMARY KEY,
+  profile_json TEXT, -- Full profile object
+  total_applications INTEGER DEFAULT 0,
+  total_edits INTEGER DEFAULT 0,
+  last_updated TIMESTAMP
+);
+
+-- Individual edits for learning
+CREATE TABLE user_edits (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT,
+  application_id TEXT,
+  question_id TEXT,
+  original_text TEXT,
+  edited_text TEXT,
+  edit_type TEXT, -- 'shortened', 'added_data', 'tone_adjustment', etc.
+  timestamp TIMESTAMP
+);
+
+-- Application outcomes
+CREATE TABLE application_outcomes (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT,
+  application_id TEXT,
+  grant_id TEXT,
+  outcome TEXT, -- 'awarded', 'rejected', 'pending'
+  submitted_date TIMESTAMP,
+  decision_date TIMESTAMP,
+  user_feedback TEXT,
+  learned_insights TEXT
+);
+
+-- Successful approaches (extracted from wins)
+CREATE TABLE successful_approaches (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT,
+  funder_type TEXT,
+  analysis TEXT, -- JSON with what worked
+  created_at TIMESTAMP
+);
+
+-- Quick phrase lookup
+CREATE TABLE user_phrase_preferences (
+  user_id TEXT,
+  phrase TEXT,
+  preference TEXT, -- 'signature' or 'avoided'
+  frequency INTEGER DEFAULT 1
+);
+`;
+
+// ============================================
+// USAGE
+// ============================================
+
+/*
+USER FLOW:
+
+1. User clicks "Generate Application" on a grant
+2. System:
+   a. Analyzes grant questions
+   b. Loads user's writing profile
+   c. Generates responses matching their unique style
+   d. Opens split-screen view
+
+3. User works in split-screen:
+   LEFT: AI-generated responses (editable)
+   RIGHT: Actual grant application site
+   - Copy/paste responses into real form
+   - Edit as needed (system tracks edits)
+   - Save progress anytime
+
+4. After submission:
+   - User marks as "Submitted"
+   - Later, marks as "Awarded" or "Rejected"
+   - System learns from outcome
+
+5. Next application:
+   - Responses are even better
+   - Match user's evolved style
+   - Incorporate lessons from past wins/losses
+
+LEARNING IMPROVES:
+- Tone matching
+- Content preferences
+- Success patterns by funder type
+- Phrase usage
+- Structure preferences
+- Data vs story balance
+
+After 10 applications, system knows user's voice SO WELL that generated text needs minimal editing.
+*/
+
+KEY FEATURES SUMMARY:
+
+📝 Personalized Writing Profile - Learns each user's unique tone, style, and preferences
+🔄 Real-Time Edit Tracking - Tracks every change to learn what user prefers
+📊 Outcome Learning - Learns what works when grants are won/lost
+🖥️ Split-Screen Mode - AI responses on left, actual grant site on right
+🎯 Success Pattern Recognition - "You have 75% success with youth foundations using data-first approach"
+✍️ Style Fingerprinting - After 5-10 apps, generates text that sounds exactly like user wrote it
