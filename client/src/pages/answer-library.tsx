@@ -41,6 +41,10 @@ import {
   FileText,
   ArrowRight,
   BarChart3,
+  ShieldCheck,
+  AlertTriangle,
+  Eye,
+  Quote,
 } from "lucide-react";
 import { useState } from "react";
 import type { AnswerLibraryEntry } from "@shared/schema";
@@ -460,6 +464,9 @@ function CompletionBar({ entries }: { entries: AnswerLibraryEntry[] }) {
   const total = entries.length;
   if (total === 0) return null;
 
+  const verified = entries.filter(e => e.verifiedByUser).length;
+  const needsReview = entries.filter(e => e.needsUserReview && !e.verifiedByUser).length;
+
   return (
     <div className="flex items-center gap-3 p-2 rounded-md bg-muted flex-wrap" data-testid="panel-completion">
       <BarChart3 className="w-4 h-4 text-muted-foreground shrink-0" />
@@ -467,23 +474,74 @@ function CompletionBar({ entries }: { entries: AnswerLibraryEntry[] }) {
         {cats.map(cat => (
           <Badge key={cat.name} variant="outline" className="text-[10px]" data-testid={`badge-cat-count-${cat.name}`}>
             {cat.name}: {cat.count}
-            {cat.hasVariants > 0 && <span className="text-muted-foreground ml-1">({cat.hasVariants} full)</span>}
           </Badge>
         ))}
       </div>
-      <span className="text-xs text-muted-foreground ml-auto shrink-0">{total} total</span>
+      <div className="flex items-center gap-2 ml-auto flex-wrap">
+        {verified > 0 && (
+          <Badge variant="outline" className="text-[10px] border-green-500/30 text-green-700 dark:text-green-400" data-testid="badge-verified-count">
+            <ShieldCheck className="w-3 h-3 mr-1" />
+            {verified} verified
+          </Badge>
+        )}
+        {needsReview > 0 && (
+          <Badge variant="outline" className="text-[10px] border-yellow-500/30 text-yellow-700 dark:text-yellow-400" data-testid="badge-review-count">
+            <AlertTriangle className="w-3 h-3 mr-1" />
+            {needsReview} need review
+          </Badge>
+        )}
+        <span className="text-xs text-muted-foreground shrink-0">{total} total</span>
+      </div>
     </div>
   );
+}
+
+function ConfidenceBadge({ entry }: { entry: AnswerLibraryEntry }) {
+  if (entry.verifiedByUser) {
+    return (
+      <Badge variant="outline" className="text-[10px] border-green-500/30 text-green-700 dark:text-green-400" data-testid={`badge-verified-${entry.id}`}>
+        <ShieldCheck className="w-3 h-3 mr-1" />
+        Verified
+      </Badge>
+    );
+  }
+  if (entry.sourceType === "extracted" && entry.extractionConfidence === "high" && entry.sourceTextSnippet) {
+    return (
+      <Badge variant="outline" className="text-[10px]" data-testid={`badge-confidence-${entry.id}`}>
+        <CheckCircle2 className="w-3 h-3 mr-1" />
+        Extracted
+      </Badge>
+    );
+  }
+  if (entry.needsUserReview || (entry.sourceType === "extracted" && !entry.sourceTextSnippet)) {
+    return (
+      <Badge variant="outline" className="text-[10px] border-yellow-500/30 text-yellow-700 dark:text-yellow-400" data-testid={`badge-review-${entry.id}`}>
+        <AlertTriangle className="w-3 h-3 mr-1" />
+        Needs Review
+      </Badge>
+    );
+  }
+  if (entry.sourceType === "extracted" && entry.extractionConfidence === "medium") {
+    return (
+      <Badge variant="outline" className="text-[10px] border-yellow-500/30 text-yellow-700 dark:text-yellow-400" data-testid={`badge-confidence-${entry.id}`}>
+        <Eye className="w-3 h-3 mr-1" />
+        Verify Accuracy
+      </Badge>
+    );
+  }
+  return null;
 }
 
 function EntryCard({
   entry,
   onEdit,
   onDelete,
+  onVerify,
 }: {
   entry: AnswerLibraryEntry;
   onEdit: () => void;
   onDelete: () => void;
+  onVerify: () => void;
 }) {
   const preview =
     entry.answerMedium || entry.answerShort || entry.answerLong || "";
@@ -512,23 +570,46 @@ function EntryCard({
                 {preview}
               </p>
             )}
+            {entry.sourceTextSnippet && (
+              <div className="flex items-start gap-1.5 mt-2 p-2 rounded bg-muted text-[10px] text-muted-foreground" data-testid={`source-snippet-${entry.id}`}>
+                <Quote className="w-3 h-3 mt-0.5 shrink-0" />
+                <span className="line-clamp-1 italic">"{entry.sourceTextSnippet.slice(0, 120)}{entry.sourceTextSnippet.length > 120 ? "..." : ""}"</span>
+              </div>
+            )}
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete();
-            }}
-            data-testid={`button-delete-entry-${entry.id}`}
-          >
-            <Trash2 className="w-4 h-4" />
-          </Button>
+          <div className="flex flex-col gap-1">
+            {entry.needsUserReview && !entry.verifiedByUser && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onVerify();
+                }}
+                title="Mark as verified"
+                data-testid={`button-verify-entry-${entry.id}`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete();
+              }}
+              data-testid={`button-delete-entry-${entry.id}`}
+            >
+              <Trash2 className="w-4 h-4" />
+            </Button>
+          </div>
         </div>
         <div className="flex items-center gap-2 mt-3 flex-wrap">
           <Badge variant="secondary" data-testid={`badge-category-${entry.id}`}>
             {entry.category}
           </Badge>
+          <ConfidenceBadge entry={entry} />
           {hasAllVariants && (
             <Badge variant="outline" className="text-[10px]" data-testid={`badge-variants-${entry.id}`}>
               S/M/L
@@ -619,6 +700,19 @@ export default function AnswerLibrary() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/answer-library"] });
       toast({ title: "Entry deleted" });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("POST", `/api/answer-library/${id}/verify`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/answer-library"] });
+      toast({ title: "Entry verified", description: "Marked as accurate." });
     },
     onError: (err: Error) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -849,6 +943,7 @@ export default function AnswerLibrary() {
               entry={entry}
               onEdit={() => openEdit(entry)}
               onDelete={() => deleteMutation.mutate(entry.id)}
+              onVerify={() => verifyMutation.mutate(entry.id)}
             />
           ))}
         </div>
@@ -918,11 +1013,54 @@ export default function AnswerLibrary() {
           {editEntry && (
             <>
               <DialogHeader>
-                <DialogTitle>Edit Entry</DialogTitle>
+                <DialogTitle className="flex items-center gap-2 flex-wrap">
+                  Edit Entry
+                  <ConfidenceBadge entry={editEntry} />
+                </DialogTitle>
                 <DialogDescription>
                   Update this answer library entry.
                 </DialogDescription>
               </DialogHeader>
+
+              {editEntry.sourceTextSnippet && (
+                <div className="p-3 rounded-md bg-muted space-y-1.5" data-testid="panel-source-reference">
+                  <div className="flex items-center gap-1.5 text-xs font-medium">
+                    <Quote className="w-3 h-3" />
+                    Source Text
+                  </div>
+                  <p className="text-xs text-muted-foreground italic">
+                    "{editEntry.sourceTextSnippet}"
+                  </p>
+                  {editEntry.sourceType === "extracted" && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Confidence: {editEntry.extractionConfidence || "unknown"}
+                      {editEntry.sourceDocumentId && ` | Document #${editEntry.sourceDocumentId}`}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {editEntry.needsUserReview && !editEntry.verifiedByUser && (
+                <div className="flex items-center gap-2 p-3 rounded-md border border-yellow-500/30 bg-yellow-500/5" data-testid="panel-review-alert">
+                  <AlertTriangle className="w-4 h-4 text-yellow-600 dark:text-yellow-400 shrink-0" />
+                  <p className="text-xs text-muted-foreground flex-1">
+                    Please review this entry for accuracy before using in grant applications.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      verifyMutation.mutate(editEntry.id);
+                      setEditEntry({ ...editEntry, verifiedByUser: true, needsUserReview: false });
+                    }}
+                    data-testid="button-verify-in-dialog"
+                  >
+                    <ShieldCheck className="w-3 h-3 mr-1" />
+                    Accurate
+                  </Button>
+                </div>
+              )}
+
               {renderFormFields(true)}
               <DialogFooter className="gap-2 flex-wrap">
                 <Button variant="outline" onClick={() => setEditEntry(null)} data-testid="button-cancel-edit">

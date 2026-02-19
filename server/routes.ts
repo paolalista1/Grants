@@ -4270,6 +4270,19 @@ Return ONLY valid JSON:
     }
   });
 
+  app.post("/api/answer-library/:id/verify", async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      const entry = await storage.updateAnswerLibraryEntry(id, {
+        verifiedByUser: true,
+        needsUserReview: false,
+      });
+      res.json(entry);
+    } catch (e: any) {
+      res.status(500).json({ message: e.message });
+    }
+  });
+
   app.post("/api/answer-library/seed-from-profile", async (_req, res) => {
     try {
       const nonprofit = await storage.getNonprofit();
@@ -4412,24 +4425,31 @@ Return ONLY valid JSON:
 
       const existingEntries = await storage.getAnswerLibrary();
 
-      const documentTexts = docs
-        .filter(d => d.extractedText && d.extractedText.trim().length > 50)
-        .map(d => `[${d.docType || d.filename}]:\n${d.extractedText!.slice(0, 4000)}`)
+      const docsWithText = docs.filter(d => d.extractedText && d.extractedText.trim().length > 50);
+      const documentTexts = docsWithText
+        .map(d => `[DOCUMENT_ID:${d.id} | ${d.docType || d.filename}]:\n${d.extractedText!.slice(0, 5000)}`)
         .join("\n\n---\n\n");
 
-      const profileContext = [
-        nonprofit.mission ? `Mission: ${nonprofit.mission}` : "",
-        nonprofit.narrativeBlocks ? Object.entries(nonprofit.narrativeBlocks).map(([k, v]) => `${k}: ${(v as string).slice(0, 500)}`).join("\n") : "",
-        nonprofit.programs?.length ? `Programs: ${nonprofit.programs.map(p => `${p.name}: ${p.description}`).join("\n")}` : "",
-        nonprofit.outcomes?.length ? `Outcomes: ${nonprofit.outcomes.map(o => `${o.metric}: ${o.value}`).join(", ")}` : "",
-        nonprofit.serviceArea?.length ? `Service Area: ${nonprofit.serviceArea.join(", ")}` : "",
-        nonprofit.annualBudget ? `Annual Budget: $${nonprofit.annualBudget}` : "",
-        nonprofit.personnel?.length ? `Team: ${nonprofit.personnel.map(p => `${p.name} - ${p.title}`).join(", ")}` : "",
-        nonprofit.founded ? `Founded: ${nonprofit.founded}` : "",
-      ].filter(Boolean).join("\n");
+      const profileSources: Array<{ field: string; value: string; source: string }> = [];
+      if (nonprofit.mission) profileSources.push({ field: "mission", value: nonprofit.mission, source: "profile" });
+      if (nonprofit.narrativeBlocks) {
+        Object.entries(nonprofit.narrativeBlocks).forEach(([k, v]) => {
+          profileSources.push({ field: k, value: (v as string).slice(0, 600), source: "profile_narrative" });
+        });
+      }
+      if (nonprofit.programs?.length) {
+        nonprofit.programs.forEach(p => profileSources.push({ field: `program_${p.name}`, value: `${p.name}: ${p.description}`, source: "profile_programs" }));
+      }
+      if (nonprofit.outcomes?.length) {
+        nonprofit.outcomes.forEach(o => profileSources.push({ field: `outcome_${o.metric}`, value: `${o.metric}: ${o.value}`, source: "profile_outcomes" }));
+      }
+      if (nonprofit.serviceArea?.length) profileSources.push({ field: "serviceArea", value: nonprofit.serviceArea.join(", "), source: "profile" });
+      if (nonprofit.annualBudget) profileSources.push({ field: "annualBudget", value: `$${nonprofit.annualBudget}`, source: "profile" });
+      if (nonprofit.personnel?.length) profileSources.push({ field: "personnel", value: nonprofit.personnel.map(p => `${p.name} - ${p.title}`).join(", "), source: "profile" });
+      if (nonprofit.founded) profileSources.push({ field: "founded", value: nonprofit.founded, source: "profile" });
 
       const websiteContext = nonprofit.websiteData
-        ? `Website Content:\n${(nonprofit.websiteData as any).pages?.map((p: any) => `${p.path}: ${p.snippet?.slice(0, 300)}`).join("\n") || ""}`
+        ? `Website Content:\n${(nonprofit.websiteData as any).pages?.map((p: any) => `${p.path}: ${p.snippet?.slice(0, 400)}`).join("\n") || ""}`
         : "";
 
       const existingQuestions = existingEntries.map(e => e.question).join(", ");
@@ -4439,49 +4459,74 @@ Return ONLY valid JSON:
         max_tokens: 8192,
         messages: [{
           role: "user",
-          content: `You are an expert nonprofit grant writer. Analyze the following organization data and create a comprehensive Answer Library of reusable content blocks for grant applications.
+          content: `You are a STRICT data extractor for a nonprofit's Answer Library. Your job is to extract factual information VERBATIM from the provided sources.
 
-ORGANIZATION PROFILE:
-${profileContext}
+ZERO TOLERANCE FOR FABRICATION:
+- You must NEVER invent, fabricate, or "improve" any factual information
+- Mission statements must be WORD-FOR-WORD from the source material
+- Program names, statistics, dates, and outcomes must match the source EXACTLY
+- If information is not in the sources, DO NOT include it — return null instead
+- If you are uncertain about any fact, mark confidence as "low"
+
+VERIFIED PROFILE DATA:
+${profileSources.map(s => `[${s.source}] ${s.field}: ${s.value}`).join("\n")}
 
 ${websiteContext}
 
-UPLOADED DOCUMENTS:
-${documentTexts || "No documents uploaded yet."}
+UPLOADED DOCUMENTS (with IDs):
+${documentTexts || "No documents uploaded."}
 
-EXISTING ANSWER LIBRARY QUESTIONS (DO NOT duplicate these):
-${existingQuestions || "None yet."}
+EXISTING LIBRARY QUESTIONS (do NOT duplicate):
+${existingQuestions || "None."}
 
-YOUR TASK: Generate 15-25 comprehensive answer library entries across these categories:
-- "Organization Info" (mission, history, governance, partnerships, service area, unique approach)
-- "Programs & Impact" (program descriptions, outcomes, evaluation methods, target population, success stories)
-- "Financials" (budget, funding sources, sustainability, fiscal management)
-- "Stories & Testimonials" (impact stories, participant quotes, community impact examples)
+TASK: Extract answer library entries from the ABOVE sources only.
 
-CRITICAL RULES:
-1. Extract EXACT text from documents when possible — do NOT paraphrase mission statements or quotes
-2. Include specific numbers, dates, names, locations from the source material
-3. If information isn't available, skip that entry — do NOT fabricate data
-4. Create short (1-2 sentences), medium (1 paragraph), and long (2-3 paragraphs) variants when possible
-5. Make entries comprehensive enough to be directly usable in grant applications
-6. Include entries that cover common grant questions: needs statement, organizational capacity, evaluation plan, sustainability, DEI, etc.
+For each entry:
+1. The "sourceTextSnippet" MUST be the EXACT verbatim text from the source
+2. The "answerMedium" should be the source text, possibly combined from multiple sources but NEVER fabricated
+3. "answerShort" should SHORTEN the source text by removing words — NOT by rephrasing with different facts
+4. "answerLong" should ONLY expand using OTHER verified facts from the same sources — NEVER add invented details
+5. If you cannot create a variant without adding new facts, set it to null
 
-Return ONLY valid JSON array (no markdown):
+Categories: "Organization Info", "Programs & Impact", "Financials", "Stories & Testimonials"
+
+Return ONLY valid JSON array:
 [
   {
     "category": "Organization Info",
-    "question": "Describe your organization's mission and history",
-    "answerShort": "Brief 1-2 sentence answer",
-    "answerMedium": "Standard 1 paragraph answer with specifics",
-    "answerLong": "Detailed 2-3 paragraph answer with full context",
-    "tags": ["mission", "history"]
+    "question": "What is your organization's mission?",
+    "answerShort": "Shortened version or null",
+    "answerMedium": "Verbatim or near-verbatim from source",
+    "answerLong": "Expanded using only verified facts or null",
+    "tags": ["mission"],
+    "sourceType": "extracted",
+    "sourceDocumentId": 5,
+    "sourceTextSnippet": "EXACT text from the source document",
+    "extractionConfidence": "high",
+    "needsUserReview": false
   }
-]`
+]
+
+RULES FOR EACH FIELD:
+- sourceType: "extracted" if taken verbatim from documents/profile. Never use "ai_expanded" here.
+- sourceDocumentId: The numeric DOCUMENT_ID from the document header, or null if from profile/website
+- sourceTextSnippet: The EXACT original text from which the answer was derived. Required for every entry.
+- extractionConfidence: "high" if verbatim match, "medium" if combined from multiple sources, "low" if paraphrased at all
+- needsUserReview: true if confidence is "medium" or "low", false if "high"
+
+IMPORTANT: It is better to create fewer HIGH-QUALITY, ACCURATELY EXTRACTED entries than many entries with fabricated content. If you can only find 5-8 solid facts, return 5-8 entries. DO NOT pad with invented content.`
         }]
       });
 
       const text = (message.content[0] as any).text;
-      let entries: Array<{ category: string; question: string; answerShort?: string; answerMedium?: string; answerLong?: string; tags?: string[] }>;
+      let entries: Array<{
+        category: string; question: string;
+        answerShort?: string | null; answerMedium?: string | null; answerLong?: string | null;
+        tags?: string[];
+        sourceType?: string; sourceDocumentId?: number | null;
+        sourceTextSnippet?: string; extractionConfidence?: string;
+        needsUserReview?: boolean;
+      }>;
       try {
         const cleaned = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").trim();
         entries = JSON.parse(cleaned);
@@ -4490,11 +4535,13 @@ Return ONLY valid JSON array (no markdown):
       }
 
       if (!Array.isArray(entries) || entries.length === 0) {
-        return res.status(500).json({ message: "No entries generated. Please try again." });
+        return res.status(500).json({ message: "No entries extracted. Please try again." });
       }
 
       const validCategories = ["Organization Info", "Programs & Impact", "Financials", "Stories & Testimonials"];
       let created = 0;
+      const entriesWithWarnings: Array<{ question: string; confidence: string }> = [];
+
       for (const entry of entries) {
         if (!entry.question || !entry.category) continue;
         if (!validCategories.includes(entry.category)) entry.category = "Organization Info";
@@ -4503,6 +4550,31 @@ Return ONLY valid JSON array (no markdown):
           e.question.toLowerCase().trim() === entry.question.toLowerCase().trim()
         );
         if (isDuplicate) continue;
+
+        let confidence = (entry.extractionConfidence === "high" || entry.extractionConfidence === "medium" || entry.extractionConfidence === "low")
+          ? entry.extractionConfidence : "medium";
+
+        const hasSourceSnippet = entry.sourceTextSnippet && entry.sourceTextSnippet.trim().length > 5;
+
+        if (!hasSourceSnippet) {
+          confidence = "low";
+        }
+
+        let sourceVerified = false;
+        if (hasSourceSnippet) {
+          const snippetLower = entry.sourceTextSnippet!.toLowerCase().trim().slice(0, 80);
+          const allSourceText = (documentTexts + "\n" + profileSources.map(s => s.value).join("\n") + "\n" + (websiteContext || "")).toLowerCase();
+          sourceVerified = allSourceText.includes(snippetLower);
+          if (!sourceVerified) {
+            confidence = "low";
+          }
+        }
+
+        const needsReview = !sourceVerified || confidence !== "high";
+
+        if (needsReview) {
+          entriesWithWarnings.push({ question: entry.question, confidence });
+        }
 
         await storage.createAnswerLibraryEntry({
           nonprofitId: nonprofit.id,
@@ -4513,18 +4585,28 @@ Return ONLY valid JSON array (no markdown):
           answerLong: entry.answerLong || null,
           tags: entry.tags || null,
           sortOrder: created,
+          sourceType: "extracted",
+          sourceDocumentId: entry.sourceDocumentId || null,
+          sourceTextSnippet: entry.sourceTextSnippet || null,
+          extractionConfidence: confidence as any,
+          originalExtractedText: entry.sourceTextSnippet || null,
+          verifiedByUser: false,
+          needsUserReview: needsReview,
         });
         created++;
       }
 
-      const gaps = identifyLibraryGaps(await storage.getAnswerLibrary());
+      const allEntries = await storage.getAnswerLibrary();
+      const gaps = identifyLibraryGaps(allEntries);
 
       res.json({
-        message: `Created ${created} answer library entries from your documents and profile`,
+        message: `Extracted ${created} answer library entries from your documents and profile`,
         count: created,
-        totalEntries: existingEntries.length + created,
+        totalEntries: allEntries.length,
         gaps,
-        completionPercentage: calculateLibraryCompletion(await storage.getAnswerLibrary()),
+        completionPercentage: calculateLibraryCompletion(allEntries),
+        entriesNeedingReview: entriesWithWarnings.length,
+        warnings: entriesWithWarnings,
       });
     } catch (e: any) {
       console.error("Auto-populate error:", e);
@@ -4548,44 +4630,41 @@ Return ONLY valid JSON array (no markdown):
       const { question, answer, category } = req.body;
       if (!answer || !question) return res.status(400).json({ message: "Question and answer required" });
 
-      const nonprofit = await storage.getNonprofit();
-      const profileContext = nonprofit
-        ? `Organization: ${nonprofit.name}, Mission: ${nonprofit.mission || "N/A"}`
-        : "";
-
       const message = await anthropic.messages.create({
         model: "claude-sonnet-4-5",
         max_tokens: 4096,
         messages: [{
           role: "user",
-          content: `Generate 3 answer variants for this grant application question based on the user's input.
+          content: `Create shorter and longer versions of this text WITHOUT adding any new facts or information.
 
 QUESTION: ${question}
 CATEGORY: ${category || "General"}
 
-USER'S INPUT:
+ORIGINAL TEXT (this is the verified source of truth):
 ${answer}
 
-ORGANIZATION CONTEXT:
-${profileContext}
+STRICT RULES:
+1. SHORT version: Remove descriptive phrases, keep core facts. Cut words, not facts. Preserve ALL numbers, names, dates, and specific claims.
+2. MEDIUM version: Keep the original text mostly intact. Only minor rephrasing for clarity. No new information.
+3. LONG version: Expand ONLY by elaborating on facts already present. Break complex sentences into clearer ones. Add transitional phrases. DO NOT add statistics, outcomes, program details, or claims not in the original text.
 
-Generate 3 variants:
-1. SHORT (1-2 sentences, ~50 words) - For tight word limits
-2. MEDIUM (1 paragraph, ~150 words) - Standard length
-3. LONG (2-3 paragraphs, ~300-400 words) - Detailed version
+WHAT YOU CANNOT DO:
+- Invent new statistics or outcomes
+- Add program details not mentioned in the original
+- Create fictional examples or stories
+- Change the meaning of any statement
+- Add claims about impact not supported by the source text
 
-Each should:
-- Incorporate specific details from the provided input
-- Be factually accurate — do NOT add made-up numbers or data
-- Sound professional but authentic
-- Include concrete examples/data when present in the input
+If you cannot create a variant without adding new information, use the original text for that variant.
 
 Return ONLY valid JSON (no markdown):
 {
-  "short": "Short variant text",
-  "medium": "Medium variant text",
-  "long": "Long variant text",
-  "suggestedTags": ["tag1", "tag2"]
+  "short": "Shortened version using only original facts",
+  "medium": "Original or lightly rephrased version",
+  "long": "Expanded version using only facts from original",
+  "suggestedTags": ["tag1", "tag2"],
+  "factsPreserved": true,
+  "warnings": []
 }`
         }]
       });
