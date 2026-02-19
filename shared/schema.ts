@@ -162,6 +162,13 @@ export const answerLibrary = pgTable("answer_library", {
   answerLong: text("answer_long"),
   tags: text("tags").array(),
   sortOrder: integer("sort_order").default(0),
+  sourceType: text("source_type").$type<"extracted" | "user_written" | "ai_expanded">().default("user_written"),
+  sourceDocumentId: integer("source_document_id"),
+  sourceTextSnippet: text("source_text_snippet"),
+  extractionConfidence: text("extraction_confidence").$type<"high" | "medium" | "low">(),
+  originalExtractedText: text("original_extracted_text"),
+  verifiedByUser: boolean("verified_by_user").default(false),
+  needsUserReview: boolean("needs_user_review").default(false),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });

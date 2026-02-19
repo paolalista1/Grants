@@ -1,0 +1,505 @@
+THE PROBLEM:
+The site pulled the real mission statement for the profile page but then made up a different version for the Answer Library. This is completely unacceptable. Users CANNOT have AI inventing facts about their organization.
+
+REPLIT FIX PROMPT - ENFORCE STRICT FACTUAL ACCURACY:
+javascript// ============================================
+// CRITICAL FIX: ZERO TOLERANCE FOR AI FABRICATION
+// ============================================
+
+/*
+FUNDAMENTAL PRINCIPLE:
+The system must NEVER generate, invent, or "improve" factual information about a nonprofit.
+
+WHAT AI CAN DO:
+✅ Extract exact text from documents
+✅ Shorten text (removing words, not changing meaning)
+✅ Lengthen text (expanding on existing facts with more detail from same source)
+✅ Rephrase for different audiences (ONLY using verified facts)
+✅ Combine information from multiple verified sources
+
+WHAT AI CANNOT DO:
+❌ Invent mission statements
+❌ Make up program names or details
+❌ Fabricate statistics or outcomes
+❌ Create fictional success stories
+❌ Guess at financial information
+❌ Add details not present in source material
+❌ "Improve" factual statements with assumed information
+
+IF SOURCE DATA IS MISSING: Leave field empty or mark as "Needs user input"
+NEVER: Fill gaps with AI-generated content
+*/
+
+// ============================================
+// PART 1: SOURCE TRACKING FOR EVERY PIECE OF DATA
+// ============================================
+
+// EVERY piece of information must track its source
+const ANSWER_LIBRARY_SCHEMA = {
+  id: 'uuid',
+  nonprofit_id: 'uuid',
+  category: 'organization_info|programs|financials|stories',
+  question: 'What is your organization\'s mission?',
+  
+  // The actual content
+  short_answer: 'Text...',
+  medium_answer: 'Text...',
+  long_answer: 'Text...',
+  
+  // CRITICAL: Source tracking
+  source_type: 'extracted|user_written|ai_expanded',
+  source_document_id: 'uuid', // Which document did this come from?
+  source_page: 5, // Which page of the document?
+  source_text_snippet: 'Original exact text from source', // The verbatim source
+  extraction_confidence: 'high|medium|low',
+  
+  // If AI expanded/shortened, track original
+  original_extracted_text: 'Exact text before any AI modification',
+  ai_modifications: [
+    { type: 'shortened', from: 500, to: 250, preserved_facts: true },
+    { type: 'expanded', added_detail_from_source: 'Source reference' }
+  ],
+  
+  // Verification
+  verified_by_user: false,
+  last_verified_date: null,
+  needs_user_review: true, // Flag uncertain extractions
+  
+  created_at: 'timestamp',
+  updated_at: 'timestamp'
+};
+
+// ============================================
+// PART 2: STRICT EXTRACTION RULES
+// ============================================
+
+async function extractFromDocument(documentText, documentId) {
+  const prompt = `Extract factual information from this nonprofit document.
+
+CRITICAL RULES:
+1. Extract ONLY information explicitly stated in the document
+2. Use exact text whenever possible
+3. If information is unclear or ambiguous, mark confidence as "low"
+4. If information is not present, return null - DO NOT infer or guess
+5. Include the exact source text snippet for every extraction
+
+DOCUMENT:
+${documentText}
+
+Extract and return this EXACT structure:
+{
+  "organization_info": {
+    "mission_statement": {
+      "text": "EXACT mission statement text from document",
+      "source_snippet": "Verbatim text from document showing where this came from",
+      "confidence": "high|medium|low",
+      "page_number": 3,
+      "notes": "Found in 'About Us' section" or null
+    },
+    
+    "founding_year": {
+      "value": 2022,
+      "source_snippet": "Founded in 2022...",
+      "confidence": "high",
+      "page_number": 1
+    },
+    
+    "ein": {
+      "value": "**-***7708",
+      "source_snippet": "EIN: **-***7708",
+      "confidence": "high",
+      "page_number": 1
+    }
+  },
+  
+  "programs": [
+    {
+      "name": {
+        "text": "EXACT program name from document",
+        "source_snippet": "...",
+        "confidence": "high"
+      },
+      "description": {
+        "text": "EXACT description from document",
+        "source_snippet": "...",
+        "confidence": "high"
+      },
+      "participants_served": {
+        "value": 500,
+        "source_snippet": "serves 500 students annually",
+        "confidence": "high"
+      }
+    }
+  ]
+}
+
+CRITICAL:
+- If mission statement is not in document, return: { "text": null, "confidence": null, "notes": "Mission statement not found in this document" }
+- If a field says "approximately" or "around", mark confidence as "medium"
+- If you're inferring anything, mark confidence as "low" and explain in notes
+- DO NOT rephrase, improve, or clarify the original text
+- DO NOT combine information from different parts of the document without noting this
+
+Return ONLY valid JSON with this exact structure.`;
+
+  const response = await callClaudeAPI(prompt);
+  const extracted = JSON.parse(response.content[0].text);
+  
+  // Add metadata
+  extracted._document_id = documentId;
+  extracted._extraction_timestamp = new Date().toISOString();
+  
+  return extracted;
+}
+
+// ============================================
+// PART 3: MULTI-SOURCE RECONCILIATION
+// ============================================
+
+async function reconcileMultipleSources(extractions) {
+  // When same field extracted from multiple documents, reconcile them
+  
+  const prompt = `Multiple documents contain information about the same field. Reconcile them.
+
+EXTRACTIONS:
+${JSON.stringify(extractions)}
+
+RULES:
+1. If extractions are IDENTICAL, use that text with "high" confidence
+2. If extractions are SIMILAR (same meaning, different wording), identify which is most complete/authoritative
+3. If extractions CONFLICT, flag for user review - DO NOT choose one or create a compromise
+4. NEVER create new text - only choose from existing extractions
+
+Return JSON:
+{
+  "recommended_text": "Text from one of the sources (or null if conflict)",
+  "confidence": "high|medium|low|conflict",
+  "reasoning": "Why this text was chosen",
+  "all_versions": ["Version 1", "Version 2"],
+  "needs_user_resolution": true/false,
+  "conflict_details": "Description if versions conflict" or null
+}`;
+
+  const response = await callClaudeAPI(prompt);
+  return JSON.parse(response.content[0].text);
+}
+
+// ============================================
+// PART 4: ANSWER VARIANT GENERATION (SAFE)
+// ============================================
+
+async function generateAnswerVariants(originalText, sourceInfo) {
+  // Generate short/medium/long versions WITHOUT adding new facts
+  
+  const prompt = `Create shorter and longer versions of this text WITHOUT adding new information.
+
+ORIGINAL TEXT (from verified source):
+${originalText}
+
+SOURCE: ${sourceInfo.document_name}, page ${sourceInfo.page_number}
+
+RULES FOR SHORTENING:
+- Remove descriptive phrases, keep core facts
+- Cut words, not facts
+- Maintain accuracy
+- Preserve all numbers, names, dates
+
+RULES FOR LENGTHENING:
+- Only add context that's implied in the original
+- Use more descriptive language for existing facts
+- Break into clearer sentences
+- DO NOT add new facts, statistics, or claims not in original
+
+Generate:
+{
+  "short": "1-2 sentences, core facts only",
+  "medium": "Original text or slight expansion",
+  "long": "2-3 paragraphs, expanded detail on existing facts",
+  
+  "short_facts_preserved": ["Fact 1", "Fact 2"], // Which facts from original are in short version
+  "long_added_detail": ["Detail 1"], // What was added in long version (must be from original source)
+  "all_facts_accurate": true/false,
+  
+  "warnings": ["Any concerns about accuracy"] or []
+}
+
+CRITICAL: If you cannot generate versions without adding new information, return null for that version.`;
+
+  const response = await callClaudeAPI(prompt);
+  const variants = JSON.parse(response.content[0].text);
+  
+  // Add source tracking to variants
+  variants.source_document = sourceInfo.document_id;
+  variants.original_text = originalText;
+  variants.generation_method = 'ai_variant_preserving_facts';
+  
+  return variants;
+}
+
+// ============================================
+// PART 5: UI WARNINGS FOR UNVERIFIED DATA
+// ============================================
+
+function AnswerLibraryEntryCard({ entry }) {
+  const isExtracted = entry.source_type === 'extracted';
+  const isVerified = entry.verified_by_user;
+  const lowConfidence = entry.extraction_confidence === 'low';
+  const needsReview = entry.needs_user_review;
+  
+  return (
+    <EntryCard>
+      <Header>
+        <Question>{entry.question}</Question>
+        
+        {/* Confidence indicators */}
+        {isExtracted && (
+          <SourceBadge confidence={entry.extraction_confidence}>
+            {entry.extraction_confidence === 'high' && '✓ Extracted from documents'}
+            {entry.extraction_confidence === 'medium' && '⚠️ Verify accuracy'}
+            {entry.extraction_confidence === 'low' && '❗ Needs review'}
+          </SourceBadge>
+        )}
+        
+        {!isExtracted && !isVerified && (
+          <WarningBadge>
+            ⚠️ AI-generated - Verify before using
+          </WarningBadge>
+        )}
+      </Header>
+      
+      <AnswerText>
+        {entry.medium_answer}
+      </AnswerText>
+      
+      {/* Show source for transparency */}
+      {entry.source_text_snippet && (
+        <SourceReference>
+          <SourceLabel>Source:</SourceLabel>
+          <SourceSnippet>"{entry.source_text_snippet}"</SourceSnippet>
+          <SourceDoc>
+            From: {entry.source_document_name}, page {entry.source_page}
+          </SourceDoc>
+        </SourceReference>
+      )}
+      
+      {/* If low confidence or needs review, show warning */}
+      {needsReview && (
+        <ReviewAlert>
+          <AlertIcon>⚠️</AlertIcon>
+          <AlertText>
+            Please review this for accuracy. {lowConfidence && 'Extraction confidence was low.'}
+          </AlertText>
+          <ReviewActions>
+            <Button onClick={() => markAsAccurate(entry.id)}>
+              ✓ Accurate
+            </Button>
+            <Button onClick={() => editEntry(entry.id)}>
+              ✏️ Edit
+            </Button>
+          </ReviewActions>
+        </ReviewAlert>
+      )}
+      
+      {/* If verified, show check */}
+      {isVerified && (
+        <VerifiedBadge>
+          ✓ Verified accurate on {formatDate(entry.last_verified_date)}
+        </VerifiedBadge>
+      )}
+    </EntryCard>
+  );
+}
+
+// ============================================
+// PART 6: PREVENT AI FABRICATION IN APPLICATION GENERATION
+// ============================================
+
+async function generateApplicationResponse(question, grant, answerLibrary) {
+  // When generating responses for grants, ONLY use verified library content
+  
+  const relevantContent = findRelevantLibraryContent(question, answerLibrary);
+  
+  // Check if we have verified content for this question
+  const hasVerifiedContent = relevantContent.some(c => 
+    c.verified_by_user || c.extraction_confidence === 'high'
+  );
+  
+  if (!hasVerifiedContent) {
+    return {
+      response: null,
+      error: 'NO_VERIFIED_CONTENT',
+      message: 'Cannot generate response - no verified content in Answer Library for this question',
+      suggested_action: 'Please complete your Answer Library first'
+    };
+  }
+  
+  const prompt = `Generate a grant application response using ONLY the provided verified content.
+
+QUESTION: ${question.question}
+WORD LIMIT: ${question.word_limit}
+
+VERIFIED CONTENT FROM ANSWER LIBRARY:
+${JSON.stringify(relevantContent)}
+
+GRANT CONTEXT:
+Funder: ${grant.funder}
+Funder priorities: ${grant.funder_priorities}
+
+CRITICAL RULES:
+1. Use ONLY facts present in the verified content
+2. DO NOT add statistics, outcomes, or details not in the source
+3. DO NOT invent examples or success stories
+4. Customize tone/emphasis for this funder, but keep facts identical
+5. If verified content doesn't fully answer the question, note what's missing
+
+Generate response:
+{
+  "response": "The actual answer text using only verified facts",
+  "facts_used": ["Fact 1 from library", "Fact 2 from library"],
+  "sources_referenced": ["answer_library_id_1", "answer_library_id_2"],
+  "missing_information": ["What else would strengthen this response"] or [],
+  "confidence": "high" (only if fully answering question with verified facts)
+}
+
+If you cannot answer the question fully with verified content, explain what's missing.`;
+
+  const response = await callClaudeAPI(prompt);
+  const generated = JSON.parse(response.content[0].text);
+  
+  // Add audit trail
+  generated.generation_method = 'from_verified_library_only';
+  generated.library_entries_used = relevantContent.map(c => c.id);
+  generated.timestamp = new Date().toISOString();
+  
+  return generated;
+}
+
+// ============================================
+// PART 7: EMPTY STATE HANDLING
+// ============================================
+
+function EmptyAnswerLibraryPrompt() {
+  return (
+    <EmptyState>
+      <Icon>📝</Icon>
+      <h2>Your Answer Library is Empty</h2>
+      <p>We can help you fill this in three ways:</p>
+      
+      <Options>
+        <Option>
+          <OptionIcon>📄</OptionIcon>
+          <OptionTitle>Upload Documents</OptionTitle>
+          <OptionDesc>
+            We'll extract exact information from your 990s, past grants, strategic plans
+          </OptionDesc>
+          <Button>Upload Documents</Button>
+        </Option>
+        
+        <Option>
+          <OptionIcon>🌐</OptionIcon>
+          <OptionTitle>Scan Website</OptionTitle>
+          <OptionDesc>
+            We'll pull information from your organization's website
+          </OptionDesc>
+          <Input placeholder="https://yournonprofit.org" />
+          <Button>Scan Website</Button>
+        </Option>
+        
+        <Option>
+          <OptionIcon>✍️</OptionIcon>
+          <OptionTitle>Write Manually</OptionTitle>
+          <OptionDesc>
+            Answer questions yourself - we'll help create short/long versions
+          </OptionDesc>
+          <Button>Start Writing</Button>
+        </Option>
+      </Options>
+      
+      <Warning>
+        <WarningIcon>⚠️</WarningIcon>
+        <WarningText>
+          We NEVER generate or invent information about your organization. 
+          Everything must come from your documents, website, or your own writing.
+        </WarningText>
+      </Warning>
+    </EmptyState>
+  );
+}
+
+// ============================================
+// PART 8: CONSISTENCY CHECK ACROSS PAGES
+// ============================================
+
+async function ensureConsistencyAcrossPages(nonprofitId) {
+  // Check that mission statement (and other key facts) are identical everywhere
+  
+  const profileMission = await db.get(`
+    SELECT mission_statement FROM nonprofit_profiles WHERE id = ?
+  `, [nonprofitId]);
+  
+  const libraryMission = await db.get(`
+    SELECT medium_answer FROM answer_library 
+    WHERE nonprofit_id = ? AND question = 'What is your organization\'s mission?'
+  `, [nonprofitId]);
+  
+  // If they don't match, flag for user
+  if (profileMission.mission_statement !== libraryMission.medium_answer) {
+    await db.run(`
+      INSERT INTO data_inconsistencies (
+        nonprofit_id, field, profile_value, library_value, detected_at
+      ) VALUES (?, ?, ?, ?, ?)
+    `, [
+      nonprofitId,
+      'mission_statement',
+      profileMission.mission_statement,
+      libraryMission.medium_answer,
+      new Date().toISOString()
+    ]);
+    
+    // Alert user
+    return {
+      inconsistency_detected: true,
+      message: 'Your mission statement differs between Profile and Answer Library. Please review.',
+      profile_version: profileMission.mission_statement,
+      library_version: libraryMission.medium_answer
+    };
+  }
+  
+  return { inconsistency_detected: false };
+}
+
+// ============================================
+// IMPLEMENTATION CHECKLIST
+// ============================================
+
+/*
+✅ MUST IMPLEMENT:
+
+1. Source tracking for every extracted field
+2. Confidence scoring (high/medium/low) for all extractions
+3. User verification workflow for all extracted content
+4. Visual indicators showing verified vs. unverified content
+5. Strict prompt engineering preventing AI fabrication
+6. Consistency checks across Profile and Answer Library
+7. Empty state that explains extraction-only approach
+8. Audit trail for all AI generations
+
+❌ MUST NEVER:
+
+1. Generate mission statements or organizational facts
+2. Invent statistics or outcomes
+3. Create fictional success stories
+4. Fill empty fields with "placeholder" or "example" content
+5. "Improve" factual statements with assumptions
+6. Use AI to "help" by adding unsourced details
+*/
+
+KEY CHANGES:
+
+Every piece of data tracks its source - Document ID, page number, exact source text
+Confidence scoring - high/medium/low based on extraction clarity
+User verification required - Unverified content shows warnings
+Strict prompts - AI explicitly forbidden from inventing facts
+Consistency checks - Mission statement must match across all pages
+Transparency - Show user exactly where each piece of information came from
+Fail-safe defaults - If no verified content exists, leave field empty (don't guess)
